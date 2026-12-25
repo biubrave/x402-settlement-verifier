@@ -1,0 +1,258 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {verifySettlement,decodePaymentResponse,normalizeExpectation,normalizeProviderPool,
+  NETWORKS,TRANSFER_TOPIC,USER_AGENT}
+  from "../src/x402-settlement.mjs";
+
+const NET="eip155:84532";
+const POOL=NETWORKS[NET].providers;
+const USDC=NETWORKS[NET].usdc;
+const HASH="0x"+"ab".repeat(32);
+const BLOCK_HASH="0x"+"cd".repeat(32);
+const PAYER="0x"+"11".repeat(20);
+const PAY_TO="0x000000000000000000000000000000000000dEaD";
+const pad=a=>"0x"+"0".repeat(24)+a.slice(2).toLowerCase();
+const hex=n=>"0x"+BigInt(n).toString(16);
+const NOW=Math.floor(Date.now()/1000);
+const expected={network:NET,payTo:PAY_TO,amount:"1000"};
+const header=obj=>Buffer.from(JSON.stringify(obj)).toString("base64");
+const silent=()=>{};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+function transferLog({token=USDC,from=PAYER,to=PAY_TO,amount=1000,
+  transactionHash=HASH,blockHash=BLOCK_HASH}={}){
+  return {address:token,topics:[TRANSFER_TOPIC,pad(from),pad(to)],
+    data:"0x"+BigInt(amount).toString(16).padStart(64,"0"),
+    transactionHash,blockHash,logIndex:"0x0",removed:false};
+}
+
+/* One provider's view of the chain. */
+function node({chainId=84532,mined=true,height=100,finalized=200,status="0x1",
+  logs=[transferLog()],timestamp=NOW-600,fail=false,failStatus=503,hang=false,
+  delayMs=0,failFirst=false}={}){
+  return {chainId,mined,height,finalized,status,logs,timestamp,fail,failStatus,hang,delayMs,failFirst};
+}
+
+function fetcherFor(nodes,{defaultNode=null}={}){
+  const calls=[];
+  const providerAttempts={};
+  const fetcher=async(url,init)=>{
+    const {method,params}=JSON.parse(init.body);
+    calls.push({url,method,headers:init.headers,redirect:init.redirect,credentials:init.credentials,cache:init.cache});
+    if(method==="eth_chainId")providerAttempts[url]=(providerAttempts[url]||0)+1;
+    const attempt=providerAttempts[url]||0;
+    let n=nodes[url]??defaultNode;
+    if(!n)return {ok:false,status:503,json:async()=>({})};
+    if(typeof n==="function")n=n(attempt,method);
+    if(n.hang)return new Promise(()=>{});
+    if(n.delayMs)await sleep(n.delayMs);
+    if(n.fail||(n.failFirst&&attempt===1))
+      return {ok:false,status:n.failStatus,json:async()=>({})};
+    let result;
+    switch(method){
+      case "eth_chainId":result=hex(n.chainId);break;
+      case "eth_getTransactionByHash":
+        result=n.mined?{hash:HASH,blockHash:BLOCK_HASH,blockNumber:hex(n.height)}:null;break;
+      case "eth_getTransactionReceipt":
+        result=n.mined?{transactionHash:HASH,blockHash:BLOCK_HASH,blockNumber:hex(n.height),
+          status:n.status,logs:n.logs}:null;break;
+      case "eth_getBlockByNumber":
+        result=params[0]==="finalized"?{number:hex(n.finalized)}
+          :{hash:BLOCK_HASH,number:hex(n.height),timestamp:hex(n.timestamp)};break;
+      default:throw new Error("unexpected "+method);
+    }
+    return {ok:true,status:200,json:async()=>({jsonrpc:"2.0",id:1,result})};
+  };
+  return {fetcher,calls,providerAttempts};
+}
+
+const allNodes=opts=>fetcherFor({}, {defaultNode:node(opts)});
+
+test("settled: first two agreeing providers form the quorum; request carries UA and no redirects",async()=>{
+  const {fetcher,calls}=allNodes();
+  const logs=[];
+  const r=await verifySettlement({expected,transaction:HASH},{fetcher,log:line=>logs.push(JSON.parse(line))});
+  assert.equal(r.verdict,"settled");
+  assert.equal(r.reason,"Finalized Circle USDC transfer matches the expected payment.");
+  assert.equal(r.evidence.amount,"1000");
+  assert.equal(r.evidence.to,PAY_TO.toLowerCase());
+  assert.equal(r.evidence.from,PAYER);
+  assert.equal(r.evidence.finalizedHeight,"200");
+  assert.equal(r.readOnly,true);
+  assert.equal(r.stored,false);
+  assert.equal(r.facilitatorClaimContradicted,false);
+  assert.deepEqual(r.evidence.providers,[POOL[0],POOL[1]]);
+  assert.equal(new Set(r.evidence.providers.map(u=>new URL(u).hostname)).size,2);
+  assert.equal(calls.every(c=>c.headers["user-agent"]===USER_AGENT),true);
+  assert.equal(calls.every(c=>c.redirect==="error"&&c.credentials==="omit"&&c.cache==="no-store"),true);
+  assert.equal(calls.length,15,"three concurrent provider attempts x five RPC calls");
+  assert.equal(logs.length,1);
+  assert.equal(logs[0].event,"x402_verify");
+  assert.equal(logs[0].transport,"library");
+  assert.equal(logs[0].verdict,"settled");
+  assert.equal(logs[0].network,NET);
+  assert.equal(logs[0].transaction,HASH);
+  assert.equal(logs[0].attempts,3);
+  assert.deepEqual(logs[0].quorum,[POOL[0],POOL[1]]);
+  assert.equal(logs[0].providers.length,POOL.length);
+  assert.equal(logs[0].providers.filter(p=>p.outcome==="ok").length>=2,true);
+  assert.equal(logs[0].providers[0].host,new URL(POOL[0]).hostname);
+  assert.equal(Number.isFinite(logs[0].elapsedMs),true);
+});
+
+test("pending: mined but not finalized, or not mined yet",async()=>{
+  let r=await verifySettlement({expected,transaction:HASH},{fetcher:allNodes({finalized:99}).fetcher,log:silent});
+  assert.equal(r.verdict,"pending");
+  assert.equal(r.reason,"Included in block #100 but not finalized yet (about 13 minutes on Base).");
+  r=await verifySettlement({expected,transaction:HASH},{fetcher:allNodes({mined:false}).fetcher,log:silent});
+  assert.equal(r.verdict,"pending");
+  assert.equal(r.reason,"Transaction not found or not yet mined.");
+});
+
+test("rejected: amount too low, and facilitator success claim is flagged as contradicted",async()=>{
+  const {fetcher}=allNodes({logs:[transferLog({amount:999})]});
+  const paymentResponse=header({success:true,transaction:HASH,network:NET,payer:PAYER});
+  const logs=[];
+  const r=await verifySettlement({expected,paymentResponse},{fetcher,log:line=>logs.push(line)});
+  assert.equal(r.verdict,"rejected");
+  assert.equal(r.reason,"Transferred 999 units, less than the expected 1000.");
+  assert.equal(r.facilitatorClaimedSuccess,true);
+  assert.equal(r.facilitatorClaimContradicted,true);
+  assert.equal(logs[0].includes(paymentResponse),false,"log must not contain the payment response header");
+  assert.equal(logs[0].includes(PAY_TO),false,"log must not contain the request body");
+});
+
+test("rejected: look-alike token contract is ignored",async()=>{
+  const fake="0x"+"22".repeat(20);
+  const {fetcher}=allNodes({logs:[transferLog({token:fake})]});
+  const r=await verifySettlement({expected,transaction:HASH},{fetcher,log:silent});
+  assert.equal(r.verdict,"rejected");
+  assert.match(r.reason,/No Circle USDC transfer/);
+});
+
+test("rejected: wrong recipient, or reverted transaction",async()=>{
+  let r=await verifySettlement({expected,transaction:HASH},
+    {fetcher:allNodes({logs:[transferLog({to:"0x"+"33".repeat(20)})]}).fetcher,log:silent});
+  assert.equal(r.verdict,"rejected");
+  r=await verifySettlement({expected,transaction:HASH},{fetcher:allNodes({status:"0x0"}).fetcher,log:silent});
+  assert.equal(r.verdict,"rejected");
+  assert.match(r.reason,/reverted/);
+});
+
+test("unavailable: fewer than two providers succeed, or every provider is on the wrong chain",async()=>{
+  let f=fetcherFor({[POOL[0]]:node()},{defaultNode:node({fail:true})});
+  let r=await verifySettlement({expected,transaction:HASH},{fetcher:f.fetcher,log:silent});
+  assert.equal(r.verdict,"unavailable");
+  assert.equal(r.reason,"Two-node verification unavailable right now; try again.");
+  assert.equal(r.readOnly,true);
+  f=allNodes({chainId:8453});
+  r=await verifySettlement({expected,transaction:HASH},{fetcher:f.fetcher,log:silent});
+  assert.equal(r.verdict,"unavailable");
+});
+
+test("unavailable: a wrong-chain provider is disqualified while two others still settle",async()=>{
+  const {fetcher}=fetcherFor({[POOL[0]]:node({chainId:8453})},{defaultNode:node()});
+  const r=await verifySettlement({expected,transaction:HASH},{fetcher,log:silent});
+  assert.equal(r.verdict,"settled");
+  assert.equal(r.evidence.providers.includes(POOL[0]),false);
+});
+
+test("unavailable: disagreeing quorum returns at once and no further providers are consulted",async()=>{
+  const {fetcher,calls}=fetcherFor({
+    [POOL[0]]:node({finalized:99}),
+    [POOL[1]]:node()
+  },{defaultNode:node()});
+  const r=await verifySettlement({expected,transaction:HASH},{fetcher,log:silent});
+  assert.equal(r.verdict,"unavailable");
+  assert.equal(r.reason,"Independent nodes disagree; try again.");
+  const called=new Set(calls.map(c=>c.url));
+  assert.equal(called.has(POOL[3]),false);
+  assert.equal(called.has(POOL[4]),false);
+});
+
+test("unavailable: matching transfer log hashes must agree with its receipt",async()=>{
+  const wrongTx="0x"+"ee".repeat(32),wrongBlock="0x"+"ef".repeat(32);
+  for(const mismatch of [{transactionHash:wrongTx},{blockHash:wrongBlock}]){
+    const f=allNodes({logs:[transferLog(mismatch)]});
+    const r=await verifySettlement({expected,transaction:HASH},{fetcher:f.fetcher,log:silent});
+    assert.equal(r.verdict,"unavailable");
+    assert.equal(r.readOnly,true);
+  }
+});
+
+test("failover: a failing provider is skipped and the next one completes the quorum",async()=>{
+  const {fetcher,providerAttempts}=fetcherFor({[POOL[0]]:node({fail:true})},{defaultNode:node()});
+  const r=await verifySettlement({expected,transaction:HASH},{fetcher,log:silent});
+  assert.equal(r.verdict,"settled");
+  assert.equal(r.evidence.providers.includes(POOL[0]),false);
+  assert.equal(r.evidence.providers.length,2);
+  assert.equal(providerAttempts[POOL[0]],1,"no retry is needed once two other providers agree");
+});
+
+test("retry: a provider that fails its first attempt can still join the quorum",async()=>{
+  const {fetcher,providerAttempts}=fetcherFor({
+    [POOL[0]]:node({failFirst:true}),
+    [POOL[1]]:node()
+  });
+  const r=await verifySettlement({expected,transaction:HASH},
+    {fetcher,providers:[POOL[0],POOL[1]],log:silent});
+  assert.equal(r.verdict,"settled");
+  assert.deepEqual(r.evidence.providers,[POOL[0],POOL[1]]);
+  assert.equal(providerAttempts[POOL[0]],2);
+  assert.equal(providerAttempts[POOL[1]],1);
+});
+
+test("time budget: hanging providers end as unavailable within the budget",async()=>{
+  const {fetcher}=allNodes({hang:true});
+  const t0=Date.now();
+  const r=await verifySettlement({expected,transaction:HASH},
+    {fetcher,budgetMs:120,timeoutMs:5000,log:silent});
+  assert.equal(r.verdict,"unavailable");
+  assert.ok(Date.now()-t0<2000,"budget must bound the whole verification");
+});
+
+test("provider pool: at least two distinct hostnames, no duplicates, validated before any RPC call",async()=>{
+  assert.deepEqual(normalizeProviderPool([POOL[0],POOL[1],POOL[2]]),[POOL[0],POOL[1],POOL[2]]);
+  assert.throws(()=>normalizeProviderPool([POOL[0]]),/At least two distinct RPC providers/);
+  assert.throws(()=>normalizeProviderPool([POOL[0],POOL[0]]),/Duplicate RPC provider hostname/);
+  assert.throws(()=>normalizeProviderPool([POOL[1],"https://base-sepolia-rpc.publicnode.com/other"]),
+    /Duplicate RPC provider hostname/);
+  assert.throws(()=>normalizeProviderPool(["https://example.org/a","https://EXAMPLE.org./b"]),
+    /Duplicate RPC provider hostname/);
+  assert.throws(()=>normalizeProviderPool([POOL[0],"not a url"]),/Invalid RPC provider URL/);
+  const f=allNodes();
+  await assert.rejects(
+    verifySettlement({expected,transaction:HASH},{fetcher:f.fetcher,providers:[POOL[0],POOL[0]],log:silent}),
+    /Duplicate RPC provider hostname/
+  );
+  assert.equal(f.calls.length,0);
+});
+
+test("rejected before any RPC call: payment response network or payer mismatch",async()=>{
+  const {fetcher,calls}=allNodes();
+  const logs=[];
+  let r=await verifySettlement({expected,
+    paymentResponse:header({success:true,transaction:HASH,network:"eip155:8453"})},{fetcher,log:line=>logs.push(JSON.parse(line))});
+  assert.equal(r.verdict,"rejected");
+  assert.equal(r.reason,"Payment response network does not match the expected network.");
+  assert.equal(r.facilitatorClaimContradicted,true);
+  r=await verifySettlement({expected:{...expected,payer:PAYER},
+    paymentResponse:header({success:true,transaction:HASH,network:"base-sepolia",payer:"0x"+"44".repeat(20)})},{fetcher,log:silent});
+  assert.equal(r.verdict,"rejected");
+  assert.equal(calls.length,0);
+  assert.equal(logs[0].attempts,0);
+  assert.deepEqual(logs[0].providers,[]);
+  assert.deepEqual(logs[0].quorum,[]);
+});
+
+test("input validation and header decoding",async()=>{
+  assert.throws(()=>normalizeExpectation({...expected,network:"eip155:1"}),/Unsupported network/);
+  assert.throws(()=>normalizeExpectation({...expected,amount:"0.001"}),/atomic units/);
+  assert.throws(()=>normalizeExpectation({...expected,payTo:"0x123"}),/payTo/);
+  assert.throws(()=>decodePaymentResponse("not base64!!"),/base64 JSON/);
+  const d=decodePaymentResponse(header({success:false,errorReason:"insufficient_funds"}));
+  assert.equal(d.success,false);
+  assert.equal(d.errorReason,"insufficient_funds");
+  await assert.rejects(verifySettlement({expected,transaction:"0x1234"},{fetcher:allNodes().fetcher,log:silent}),/transaction hash/);
+  await assert.rejects(verifySettlement({expected},{fetcher:allNodes().fetcher,log:silent}),/Missing transaction/);
+});

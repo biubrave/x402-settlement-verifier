@@ -1,0 +1,135 @@
+# x402 settlement verifier
+
+Independent, read-only check that an x402 payment really settled on chain, instead of trusting the facilitator's `success: true`.
+
+An x402 facilitator tells the seller "verified" or "settled"; a merchant that releases the paid resource on that word alone can hand out service before any money moved. Research on 15 major x402 facilitators reported rule violations at all of them, and over 93% of observed merchant servers were bound to a single facilitator (Wang et al., "When HTTP 402 Meets the Blockchain", arXiv:2607.19545, USENIX Security 2026).
+
+This tool answers one question instead: **is there a finalized Circle USDC transfer on Base or Base Sepolia that matches what the seller expected?** It does not hold keys, connect wallets, move funds, act as a facilitator or store requests.
+
+## Status
+
+Staging, read-only, no SLA, not audited. Not a production or mainnet payment component.
+
+- Base (`eip155:8453`) and Base Sepolia (`eip155:84532`), Circle native USDC.
+- `exact`-scheme single transfers only (EIP-3009 `transferWithAuthorization` produces exactly one `Transfer` log). It does not cover `upto`, `batch-settlement`, `clearing`, `auth-capture`, non-EVM networks or look-alike tokens, and it keeps no nonce or replay registry.
+- `settled` requires the transaction to be at or below the `finalized` block, about 13 minutes after inclusion on Base. It is for asynchronous confirmation, reconciliation and post-incident evidence, **not** a synchronous release gate.
+- A public staging endpoint is available: `POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement` (free, rate-limited, server-to-server). It is a demo service without SLA; you can also run the code yourself with your own RPC access.
+
+## Usage
+
+```js
+import { verifySettlement } from "./src/x402-settlement.mjs";
+
+const result = await verifySettlement({
+  expected: {
+    network: "eip155:84532",          // or eip155:8453; aliases base / base-sepolia
+    payTo: "0x…",                     // from the 402 payment requirements
+    amount: "1000",                   // USDC atomic units (6 decimals): 1000 = $0.001
+    payer: "0x…",                     // optional
+    notBefore: 1767000000,            // optional, unix seconds
+    notAfter: 1767000600              // optional, unix seconds
+  },
+  paymentResponse: "<base64 X-PAYMENT-RESPONSE header>", // and/or
+  transaction: "0x…"                                     // the settlement tx hash
+});
+```
+
+`result.verdict` is one of:
+
+| verdict | meaning |
+|---|---|
+| `settled` | finalized Circle USDC transfer to `payTo`, at least `amount`, agreed by two independent providers; `evidence` holds block, hash, from, to, amount |
+| `pending` | not mined yet, or mined but not L1-finalized (about 13 minutes on Base) |
+| `rejected` | reverted, wrong token, wrong recipient or payer, amount too low, outside the time window, or the payment response contradicts the expectation |
+| `unavailable` | fewer than two providers returned a usable result, providers disagreed, or a node was on the wrong chain; try again |
+
+`facilitatorClaimContradicted` is `true` when the payment response said `success: true` but the verdict is `rejected`. Every result carries `readOnly: true` and `stored: false`.
+
+## What it checks
+
+- **Provider pool.** Each network lists several keyless public RPC providers (Base: `mainnet.base.org`, PublicNode, dRPC, Tenderly Gateway, Pocket Network, thirdweb; Base Sepolia: `sepolia.base.org`, PublicNode, Tenderly Gateway, thirdweb, Pocket Network). At least two distinct hostnames are required and duplicates are rejected before any network call.
+- **Quorum of two.** Up to three providers are contacted concurrently. The first two that complete successfully form the quorum and must agree on verdict and evidence fingerprint. A disagreement returns `unavailable` at once and no further providers are consulted (no majority vote, no searching for a pair that agrees). Fewer than two successes is `unavailable`.
+- **Bounded retry and budget.** A failed provider is retried at most once, only if a second success is still needed, inside a 15-second overall budget. Each RPC call has an 8-second timeout. At most 8 provider attempts (at most 40 outbound RPC calls) are made per check.
+- **Per-provider checks.** `eth_chainId` must match the network (a wrong-chain provider is disqualified). Transaction, receipt and block must agree on hash, block hash and height; a matching Transfer log must carry the same transaction hash and receipt block hash; block not in the future.
+- **Finality.** The block must be at or below the `finalized` tag. Only `Transfer` logs from Circle USDC (Base `0x8335…2913`, Base Sepolia `0x036c…cf7e`) count; look-alike tokens are ignored. Exactly one matching transfer to `payTo` (and from the payer when known).
+- **Payment response.** Network, payer and transaction in the payment response are checked against the expectation before any RPC call.
+- Requests send an explicit `User-Agent: BIU.BRAVE-x402-verifier/1.0`, `redirect: "error"` and `credentials: "omit"`.
+
+## HTTP adapter
+
+`src/x402-http.mjs` wraps the verifier for a JSON endpoint (`POST /v1/agent/verify-x402-settlement`):
+
+```json
+{
+  "network": "eip155:84532",
+  "payTo": "0x…",
+  "amount": "1000",
+  "payer": "0x…",
+  "notBefore": 1767000000,
+  "notAfter": 1767000600,
+  "transaction": "0x…",
+  "paymentResponse": "<base64 X-PAYMENT-RESPONSE header>"
+}
+```
+
+`network`, `payTo` and `amount` are required; supply `transaction`, `paymentResponse`, or both. Unknown fields are rejected. A valid request returns HTTP 200 with `ok: true`, `schema: "biu-x402-settlement/v1"`, `readOnly: true`, `stored: false`, `fundsMoved: false` and the verifier result.
+
+## MCP tool
+
+`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `transaction`, `paymentResponse`). The staging endpoint serves it at `POST https://biu-agent-api-staging.yfsign88.workers.dev/mcp` (Streamable HTTP, stateless JSON responses).
+
+## Structured logs
+
+Each completed check writes one JSON line to `console.log`:
+
+```json
+{"event":"x402_verify","at":"…","transport":"http|mcp|library","network":"eip155:84532","transaction":"0x…","verdict":"settled","facilitatorClaimedSuccess":null,"facilitatorClaimContradicted":false,"elapsedMs":1234,"attempts":3,"quorum":["https://…","https://…"],"providers":[{"host":"sepolia.base.org","attempts":1,"outcome":"ok","verdict":"settled","elapsedMs":812,"error":null}]}
+```
+
+The line never contains request bodies, the `paymentResponse` header, payer addresses or any caller-supplied field other than the transaction hash.
+
+## Try it (read-only, no payment)
+
+```bash
+# Base Sepolia: a real finalized USDC transfer (expect "verdict":"settled")
+curl -sS -X POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement \
+  -H 'content-type: application/json' \
+  -d '{"network":"eip155:84532","payTo":"0x000000000000000000000000000000000000dEaD","amount":"1000","payer":"0x5c2ff2126359b7acdd73b49b744508d4672875af","transaction":"0x6bfdb4197b545999a38e90e02370c69d85d351f2e6fb558a0cc9a4e3c7336eec"}'
+
+# Base mainnet: any public finalized USDC transfer (third-party, not an x402 payment)
+curl -sS -X POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement \
+  -H 'content-type: application/json' \
+  -d '{"network":"eip155:8453","payTo":"0x8b29dabd6fbb5a09dacbc7978eaed66a8540721d","amount":"20000","transaction":"0xfaee835594fd2ae738013eaae42295147ba0c1941e2ff6b78b9e987d8c27c8f7"}'
+
+# Negative check: same transaction, expected amount one unit higher (expect "verdict":"rejected")
+curl -sS -X POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement \
+  -H 'content-type: application/json' \
+  -d '{"network":"eip155:8453","payTo":"0x8b29dabd6fbb5a09dacbc7978eaed66a8540721d","amount":"20001","transaction":"0xfaee835594fd2ae738013eaae42295147ba0c1941e2ff6b78b9e987d8c27c8f7"}'
+```
+
+The staging endpoint is server-to-server only: POST, no browser `Origin` header, no query string, 4 KB body limit, 5 requests/60 s per IP and 30 requests/60 s per Cloudflare edge location.
+
+## Tests
+
+No dependencies. Node 20+.
+
+```bash
+npm test
+```
+
+The tests use mock fetchers (no network) and cover the quorum, failover, retry, time budget, wrong-chain disqualification, no-shopping on disagreement, pool validation, the structured log line and the HTTP/MCP adapters.
+
+## Limits worth knowing
+
+- Public RPC providers prune history: most serve only recent blocks (for example the last ~30 days on Pocket Network). Very old transactions may come back `unavailable` because too few providers can serve them.
+- Some official RPC endpoints rate-limit datacenter egress heavily (observed: `mainnet.base.org` returning HTTP 429 to Cloudflare Workers); the pool is designed to route around such failures.
+- `unavailable` is a normal verdict. It means the check could not be completed, not that payment failed.
+- This is not a security audit and not a guarantee against a compromised RPC provider. Two agreeing providers are a consistency check, not proof of independent operators.
+
+## Feedback
+
+Open an issue with a reproducible call or a concrete question. Useful feedback: the x402 network and scheme you use, the facilitator, whether a payment actually settled on chain, and what verdict you expected versus what you got. Do not include private keys, API keys or personal data.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,51 @@
+/* MCP tool verify_x402_settlement: a thin, read-only wrapper over verifySettlement.
+ * Kept in its own module so agent-api.mjs only needs to register it:
+ *   server.registerTool(X402_TOOL_NAME,
+ *     { ...X402_TOOL_CONFIG, inputSchema: fromJsonSchema(X402_TOOL_INPUT_SCHEMA) },
+ *     x402ToolHandler(fetcher));
+ */
+import { verifySettlement } from "./x402-settlement.mjs";
+
+export const X402_TOOL_NAME = "verify_x402_settlement";
+
+export const X402_TOOL_CONFIG = Object.freeze({
+  title: "Verify x402 settlement",
+  description: "Read-only check that an x402 payment really settled: a finalized Circle USDC transfer to payTo for at least amount on Base (eip155:8453) or Base Sepolia (eip155:84532), agreed by two independent RPC nodes. Pass the base64 X-PAYMENT-RESPONSE header and/or the settlement transaction hash. Returns settled, pending, rejected or unavailable, and flags when the facilitator claimed success but the chain disagrees. Does not move funds, hold keys or store data.",
+  annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true })
+});
+
+const ADDRESS = "^0x[0-9a-fA-F]{40}$";
+export const X402_TOOL_INPUT_SCHEMA = Object.freeze({
+  type: "object",
+  required: ["network", "payTo", "amount"],
+  additionalProperties: false,
+  properties: {
+    network: { type: "string", enum: ["eip155:8453", "eip155:84532", "base", "base-sepolia"] },
+    payTo: { type: "string", pattern: ADDRESS },
+    amount: { type: "string", pattern: "^[1-9][0-9]{0,17}$", description: "USDC atomic units (6 decimals): \"1000\" = $0.001" },
+    payer: { type: "string", pattern: ADDRESS },
+    notBefore: { type: "integer", minimum: 0, description: "unix seconds" },
+    notAfter: { type: "integer", minimum: 0, description: "unix seconds" },
+    transaction: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" },
+    paymentResponse: { type: "string", minLength: 1, maxLength: 3000, description: "base64 X-PAYMENT-RESPONSE header" }
+  }
+});
+
+export function x402ToolHandler(fetcher, options = {}) {
+  return async (input) => {
+    let output;
+    try {
+      const { network, payTo, amount, payer, notBefore, notAfter, transaction, paymentResponse } = input || {};
+      output = await verifySettlement({
+        expected: { network, payTo, amount, payer, notBefore, notAfter },
+        paymentResponse, transaction
+      }, { transport: "mcp", ...options, fetcher });
+    } catch (error) {
+      output = { ok: false, code: "INVALID_INPUT", error: String(error?.message || "Invalid input."),
+        readOnly: true, stored: false };
+      return { content: [{ type: "text", text: JSON.stringify(output) }], structuredContent: output, isError: true };
+    }
+    output = { ok: true, ...output };
+    return { content: [{ type: "text", text: JSON.stringify(output) }], structuredContent: output };
+  };
+}

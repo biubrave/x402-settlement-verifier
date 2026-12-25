@@ -1,0 +1,412 @@
+/* x402 settlement verifier. Read-only: checks that an x402 payment really settled
+ * as a finalized Circle USDC transfer on Base / Base Sepolia, using a pool of
+ * independent public RPC providers. Holds no keys, moves no funds, stores nothing.
+ * Does not touch chain.mjs (the checkout verifier); same checks, x402-shaped input. */
+
+export const TRANSFER_TOPIC="0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+export const USER_AGENT="BIU.BRAVE-x402-verifier/1.0";
+
+/* Each network has a pool of keyless public RPC providers. A verdict needs a quorum
+ * of two distinct-hostname providers that complete successfully and agree. The pool
+ * order is the order in which providers are tried; extra providers are only contacted
+ * until two successes exist (or the attempt/time budget runs out). */
+export const NETWORKS=Object.freeze({
+  "eip155:8453":Object.freeze({
+    name:"Base",chainId:8453n,
+    usdc:"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    providers:Object.freeze([
+      "https://mainnet.base.org",
+      "https://base-rpc.publicnode.com",
+      "https://base.drpc.org",
+      "https://gateway.tenderly.co/public/base",
+      "https://base.api.pocket.network",
+      "https://8453.rpc.thirdweb.com"
+    ])
+  }),
+  "eip155:84532":Object.freeze({
+    name:"Base Sepolia",chainId:84532n,
+    usdc:"0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+    providers:Object.freeze([
+      "https://sepolia.base.org",
+      "https://base-sepolia-rpc.publicnode.com",
+      "https://base-sepolia.gateway.tenderly.co",
+      "https://84532.rpc.thirdweb.com",
+      "https://base-sepolia-testnet.api.pocket.network"
+    ])
+  })
+});
+/* x402 v1 used short names; v2 uses CAIP-2. Accept both. */
+const ALIASES=Object.freeze({"base":"eip155:8453","base-sepolia":"eip155:84532"});
+
+const ADDR=/^0x[0-9a-fA-F]{40}$/;
+const HASH=/^0x[0-9a-fA-F]{64}$/;
+const DATA32=/^0x[0-9a-fA-F]{64}$/;
+const HEX=/^0x[0-9a-fA-F]+$/;
+const UNITS=/^[1-9][0-9]{0,17}$/;
+
+const QUORUM=2;
+const DEFAULT_LIMITS=Object.freeze({
+  timeoutMs:8000,          // per RPC call
+  budgetMs:15000,          // whole verification, including retries
+  concurrency:3,           // provider attempts in flight at once
+  maxAttempts:8,           // total provider attempts, including retries (<= 40 RPC calls)
+  maxAttemptsPerProvider:2 // one bounded retry per provider
+});
+const SETTLED_REASON="Finalized Circle USDC transfer matches the expected payment.";
+const UNAVAILABLE_REASON="Two-node verification unavailable right now; try again.";
+const DISAGREE_REASON="Independent nodes disagree; try again.";
+const DIFFERENT_DATA_REASON="Independent nodes returned different transfer data.";
+
+function lower(v){return typeof v==="string"?v.toLowerCase():"";}
+function address(v,label){
+  if(typeof v!=="string"||!ADDR.test(v))throw new Error("Invalid "+label+" address.");
+  return v.toLowerCase();
+}
+function txHash(v){
+  if(typeof v!=="string"||!HASH.test(v))throw new Error("Invalid transaction hash.");
+  return v.toLowerCase();
+}
+function quantity(hex,label){
+  if(typeof hex!=="string"||!HEX.test(hex))throw new Error("Bad RPC "+label);
+  return BigInt(hex);
+}
+function topicAddress(t){
+  return DATA32.test(t||"")&&t.slice(2,26)==="0".repeat(24)?"0x"+t.slice(-40).toLowerCase():null;
+}
+function seconds(v,label){
+  if(v===undefined||v===null)return null;
+  if(!Number.isSafeInteger(v)||v<0)throw new Error("Invalid "+label+"; use unix seconds.");
+  return BigInt(v);
+}
+
+export function networkKey(value){
+  const key=ALIASES[value]??value;
+  if(typeof key!=="string"||!Object.hasOwn(NETWORKS,key))
+    throw new Error("Unsupported network; use eip155:8453 or eip155:84532.");
+  return key;
+}
+
+/* X-PAYMENT-RESPONSE / PAYMENT-RESPONSE header: base64 of a JSON settle response. */
+export function decodePaymentResponse(header){
+  if(typeof header!=="string"||!header.trim()||header.length>8192)
+    throw new Error("Invalid payment response header.");
+  let body;
+  try{
+    const bin=atob(header.trim());
+    body=JSON.parse(new TextDecoder().decode(Uint8Array.from(bin,c=>c.charCodeAt(0))));
+  }catch{throw new Error("Payment response is not base64 JSON.");}
+  if(!body||typeof body!=="object"||Array.isArray(body))
+    throw new Error("Payment response is not a JSON object.");
+  return {
+    success:body.success===true,
+    transaction:typeof body.transaction==="string"?body.transaction:null,
+    network:typeof body.network==="string"?body.network:null,
+    payer:typeof body.payer==="string"?body.payer:null,
+    errorReason:typeof body.errorReason==="string"?body.errorReason:null
+  };
+}
+
+/* expected: what the seller asked for in its 402 payment requirements.
+ * amount is in USDC atomic units (6 decimals) as a string, e.g. "1000" = $0.001. */
+export function normalizeExpectation(expected){
+  if(!expected||typeof expected!=="object")throw new Error("Missing expected payment.");
+  const key=networkKey(expected.network);
+  if(typeof expected.amount!=="string"||!UNITS.test(expected.amount))
+    throw new Error("Invalid amount; use USDC atomic units as a string.");
+  const notBefore=seconds(expected.notBefore,"notBefore"),notAfter=seconds(expected.notAfter,"notAfter");
+  if(notBefore!==null&&notAfter!==null&&notAfter<notBefore)throw new Error("notAfter is before notBefore.");
+  return {
+    network:key,
+    payTo:address(expected.payTo,"payTo"),
+    amount:BigInt(expected.amount),
+    payer:expected.payer==null?null:address(expected.payer,"payer"),
+    notBefore,notAfter
+  };
+}
+
+/* Provider pool: at least two entries, every URL valid, no duplicate hostnames anywhere. */
+export function normalizeProviderPool(providers){
+  if(!Array.isArray(providers)||providers.length<2)
+    throw new Error("At least two distinct RPC providers are required.");
+  const seen=new Set();
+  const pool=[];
+  for(const value of providers){
+    if(typeof value!=="string")throw new Error("Invalid RPC provider URL.");
+    let url;
+    try{url=new URL(value.trim());}catch{throw new Error("Invalid RPC provider URL.");}
+    if(!["https:","http:"].includes(url.protocol)||!url.hostname)
+      throw new Error("Invalid RPC provider URL.");
+    const host=url.hostname.toLowerCase().replace(/\.$/,"");
+    if(seen.has(host))throw new Error("Duplicate RPC provider hostname: "+host);
+    seen.add(host);
+    pool.push(value.trim());
+  }
+  return pool;
+}
+
+class RpcFailure extends Error{
+  constructor(kind,message,extra={}){
+    super(message);
+    this.name="RpcFailure";
+    this.kind=kind;
+    if(extra.status!==undefined)this.status=extra.status;
+  }
+}
+function retryable(failure){
+  if(failure.kind==="chain"||failure.kind==="cancelled")return false;
+  if(failure.kind==="http")return failure.status===408||failure.status===429||failure.status>=500;
+  return true;
+}
+
+async function rpc(url,method,params,fetcher,{timeoutMs,signal}){
+  const controller=new AbortController();
+  let timedOut=false;
+  const timer=setTimeout(()=>{timedOut=true;controller.abort();},timeoutMs);
+  const onAbort=()=>controller.abort();
+  if(signal){if(signal.aborted)controller.abort();else signal.addEventListener("abort",onAbort,{once:true});}
+  try{
+    const res=await fetcher(url,{
+      method:"POST",cache:"no-store",redirect:"error",credentials:"omit",
+      headers:{"content-type":"application/json","user-agent":USER_AGENT},
+      body:JSON.stringify({jsonrpc:"2.0",id:1,method,params}),
+      signal:controller.signal
+    });
+    if(!res.ok)throw new RpcFailure("http","RPC HTTP "+res.status,{status:res.status});
+    const body=await res.json();
+    if(body?.error||!Object.hasOwn(body??{},"result"))throw new RpcFailure("rpc","RPC error");
+    return body.result;
+  }catch(error){
+    if(error instanceof RpcFailure)throw error;
+    if(signal?.aborted)throw new RpcFailure("cancelled","Cancelled after the quorum was decided.");
+    if(timedOut)throw new RpcFailure("timeout","RPC timed out after "+timeoutMs+" ms.");
+    throw new RpcFailure("network","RPC network error.");
+  }finally{
+    clearTimeout(timer);
+    if(signal)signal.removeEventListener("abort",onAbort);
+  }
+}
+
+async function observe(url,net,hash,fetcher,options){
+  if(quantity(await rpc(url,"eth_chainId",[],fetcher,options),"chain id")!==net.chainId)
+    throw new RpcFailure("chain","Incorrect RPC chain");
+  const [tx,receipt,finalized]=await Promise.all([
+    rpc(url,"eth_getTransactionByHash",[hash],fetcher,options),
+    rpc(url,"eth_getTransactionReceipt",[hash],fetcher,options),
+    rpc(url,"eth_getBlockByNumber",["finalized",false],fetcher,options)
+  ]);
+  if(!tx||!receipt||!receipt.blockNumber)return null;
+  const block=await rpc(url,"eth_getBlockByNumber",[receipt.blockNumber,false],fetcher,options);
+  if(!block||!finalized)throw new RpcFailure("finality","RPC finality data absent");
+  return {tx,receipt,block,finalized};
+}
+
+function analyze(snap,net,exp,payer,hash){
+  if(!snap)return {verdict:"pending",reason:"Transaction not found or not yet mined."};
+  const {tx,receipt,block,finalized}=snap;
+  if(lower(tx?.hash)!==hash||lower(receipt?.transactionHash)!==hash||
+     !HASH.test(receipt?.blockHash||"")||
+     lower(tx?.blockHash)!==lower(receipt.blockHash)||
+     lower(block?.hash)!==lower(receipt.blockHash)||
+     quantity(tx?.blockNumber,"tx block")!==quantity(receipt.blockNumber,"receipt block")||
+     quantity(block?.number,"block number")!==quantity(receipt.blockNumber,"block number"))
+    throw new Error("RPC block or hash mismatch");
+  const height=quantity(receipt.blockNumber,"block height"),
+    finalizedHeight=quantity(finalized?.number,"finalized height"),
+    ts=quantity(block.timestamp,"block timestamp");
+  if(ts>BigInt(Math.floor(Date.now()/1000)+120))throw new Error("Future block timestamp");
+  if(finalizedHeight<height)
+    return {verdict:"pending",reason:"Included in block #"+height+" but not finalized yet (about 13 minutes on Base)."};
+  if(receipt.status!=="0x1")return {verdict:"rejected",reason:"Transaction reverted."};
+  if(!Array.isArray(receipt.logs))throw new Error("Missing event logs");
+  const matches=[];
+  for(const log of receipt.logs){
+    if(lower(log?.address)!==net.usdc||log.removed===true||!Array.isArray(log.topics)||
+       log.topics.length!==3||lower(log.topics[0])!==TRANSFER_TOPIC)continue;
+    const from=topicAddress(log.topics[1]),to=topicAddress(log.topics[2]);
+    if(to!==exp.payTo||(payer&&from!==payer))continue;
+    if(!DATA32.test(log.data||""))throw new Error("Malformed USDC transfer");
+    if(lower(log.transactionHash)!==hash||lower(log.blockHash)!==lower(receipt.blockHash))
+      throw new Error("Transfer log does not match receipt");
+    matches.push({from,to,amount:BigInt(log.data),logIndex:log.logIndex??null});
+  }
+  if(matches.length===0)
+    return {verdict:"rejected",reason:"No Circle USDC transfer to payTo"+(payer?" from this payer":"")+" in this transaction."};
+  if(matches.length>1)
+    return {verdict:"rejected",reason:"More than one matching USDC transfer; ambiguous."};
+  const m=matches[0];
+  if(m.amount<exp.amount)
+    return {verdict:"rejected",reason:"Transferred "+m.amount+" units, less than the expected "+exp.amount+"."};
+  if((exp.notBefore!==null&&ts<exp.notBefore)||(exp.notAfter!==null&&ts>exp.notAfter))
+    return {verdict:"rejected",reason:"Transfer is outside the expected time window."};
+  const evidence={
+    transaction:hash,blockNumber:height.toString(),blockHash:lower(receipt.blockHash),
+    blockTimestamp:ts.toString(),token:net.usdc,from:m.from,to:m.to,
+    amount:m.amount.toString(),logIndex:m.logIndex===null?null:String(m.logIndex)
+  };
+  return {verdict:"settled",evidence,fingerprint:JSON.stringify(evidence),finalizedHeight};
+}
+
+/* Quorum rule: the first two providers that complete successfully form the quorum.
+ * Both must agree on verdict and evidence; a disagreement returns unavailable at once
+ * and no further providers are consulted (no majority vote, no shopping for a pair).
+ * Failed providers are retried at most once, within the overall time budget. */
+async function runQuorum(pool,net,exp,payer,hash,fetcher,limits){
+  const startedAt=Date.now();
+  const deadline=startedAt+limits.budgetMs;
+  const diagnostics=pool.map(url=>({host:new URL(url).hostname,attempts:0,outcome:"skipped",verdict:null,elapsedMs:null,error:null}));
+  const attempts=pool.map(()=>0);
+  const pending=new Map();
+  const queue=pool.map((_,index)=>index);
+  const successes=[];
+  let totalAttempts=0;
+  let decision=null;
+
+  const decide=()=>{
+    if(successes.length<QUORUM)return null;
+    const pair=[...successes].sort((a,b)=>a.index-b.index).slice(0,QUORUM);
+    const [a,b]=pair;
+    if(a.value.verdict!==b.value.verdict)return {verdict:"unavailable",reason:DISAGREE_REASON};
+    if(a.value.verdict!=="settled")return {verdict:a.value.verdict,reason:a.value.reason};
+    if(a.value.fingerprint!==b.value.fingerprint)return {verdict:"unavailable",reason:DIFFERENT_DATA_REASON};
+    return {verdict:"settled",reason:SETTLED_REASON,evidence:{
+      ...a.value.evidence,
+      finalizedHeight:(a.value.finalizedHeight<b.value.finalizedHeight?a.value.finalizedHeight:b.value.finalizedHeight).toString(),
+      providers:pair.map(p=>pool[p.index])
+    }};
+  };
+
+  const launch=(index)=>{
+    const controller=new AbortController();
+    const t0=Date.now();
+    attempts[index]+=1;
+    totalAttempts+=1;
+    const entry={index,controller,done:false,result:null,promise:null};
+    entry.promise=(async()=>{
+      try{
+        const snapshot=await observe(pool[index],net,hash,fetcher,{timeoutMs:limits.timeoutMs,signal:controller.signal});
+        const value=analyze(snapshot,net,exp,payer,hash);
+        entry.result={ok:true,value,elapsedMs:Date.now()-t0};
+      }catch(error){
+        const failure=error instanceof RpcFailure?error:new RpcFailure("error",String(error?.message||"Verification failed."));
+        entry.result={ok:false,elapsedMs:Date.now()-t0,error:{
+          kind:failure.kind,message:failure.message,status:failure.status??null,retryable:retryable(failure)
+        }};
+      }
+      entry.done=true;
+    })();
+    pending.set(index,entry);
+  };
+
+  while(!decision){
+    const desired=Math.min(limits.concurrency,QUORUM-successes.length+1);
+    while(pending.size<desired&&queue.length&&totalAttempts<limits.maxAttempts&&Date.now()<deadline)
+      launch(queue.shift());
+    if(pending.size===0)break;
+    const remaining=deadline-Date.now();
+    if(remaining<=0)break;
+    await Promise.race([
+      Promise.race([...pending.values()].map(entry=>entry.promise)),
+      new Promise(resolve=>setTimeout(resolve,remaining))
+    ]);
+    if(Date.now()>=deadline&&![...pending.values()].some(entry=>entry.done))break;
+    for(const [index,entry] of [...pending]){
+      if(!entry.done)continue;
+      pending.delete(index);
+      const d=diagnostics[index];
+      d.attempts=attempts[index];
+      d.elapsedMs=entry.result.elapsedMs;
+      if(entry.result.ok){
+        d.outcome="ok";d.verdict=entry.result.value.verdict;
+        successes.push({index,value:entry.result.value});
+      }else{
+        d.outcome="failed";d.error=entry.result.error;
+        if(entry.result.error.retryable&&attempts[index]<limits.maxAttemptsPerProvider&&totalAttempts<limits.maxAttempts)
+          queue.push(index);
+      }
+      decision=decide();
+      if(decision)break;
+    }
+  }
+
+  const cancelled=decision!==null;
+  for(const [index,entry] of pending){
+    entry.controller.abort();
+    if(diagnostics[index].outcome==="skipped")diagnostics[index].outcome=cancelled?"cancelled":"timeout";
+  }
+  const result=decision??{verdict:"unavailable",reason:UNAVAILABLE_REASON};
+  return {...result,diagnostics:{attempts:totalAttempts,providers:diagnostics,quorum:result.evidence?.providers??[]}};
+}
+
+function emitLog(sink,entry){
+  const write=typeof sink==="function"?sink:(line)=>console.log(line);
+  try{write(JSON.stringify(entry));}catch{}
+}
+
+/* verifySettlement({expected, paymentResponse?, transaction?}, {fetcher?, providers?, transport?, log?, ...limits})
+ * verdict: settled | pending | rejected | unavailable. Never throws for chain state;
+ * throws only for invalid input. One structured JSON log line is written per check via
+ * options.log (default: console.log). The log never contains request bodies, the
+ * paymentResponse header or caller-supplied fields other than the transaction hash. */
+export async function verifySettlement(input,options={}){
+  const startedAt=Date.now();
+  const fetcher=options.fetcher??fetch;
+  const exp=normalizeExpectation(input?.expected);
+  const net=NETWORKS[exp.network];
+  const claim=input?.paymentResponse==null?null:decodePaymentResponse(input.paymentResponse);
+  const rawHash=input?.transaction??claim?.transaction;
+  if(!rawHash)throw new Error("Missing transaction hash.");
+  const hash=txHash(rawHash);
+  const facilitatorClaimedSuccess=claim?claim.success:null;
+  const transport=typeof options.transport==="string"&&options.transport?options.transport:"library";
+  let diagnostics={attempts:0,providers:[],quorum:[]};
+
+  const finish=(verdict,reason,extra={})=>{
+    const result={
+      network:exp.network,transaction:hash,facilitatorClaimedSuccess,readOnly:true,stored:false,
+      verdict,reason,...extra,
+      facilitatorClaimContradicted:facilitatorClaimedSuccess===true&&verdict==="rejected"
+    };
+    emitLog(options.log,{
+      event:"x402_verify",
+      at:new Date().toISOString(),
+      transport,
+      network:exp.network,
+      transaction:hash,
+      verdict:result.verdict,
+      facilitatorClaimedSuccess,
+      facilitatorClaimContradicted:result.facilitatorClaimContradicted,
+      elapsedMs:Date.now()-startedAt,
+      attempts:diagnostics.attempts,
+      quorum:diagnostics.quorum,
+      providers:diagnostics.providers
+    });
+    return result;
+  };
+
+  /* Checks on the facilitator's claim that need no RPC call. */
+  if(claim){
+    if(claim.transaction&&input.transaction&&lower(claim.transaction)!==hash)
+      return finish("rejected","Payment response names a different transaction.");
+    if(claim.network){
+      let claimed;
+      try{claimed=networkKey(claim.network);}catch{claimed=null;}
+      if(claimed!==exp.network)return finish("rejected","Payment response network does not match the expected network.");
+    }
+    if(claim.payer&&exp.payer&&lower(claim.payer)!==exp.payer)
+      return finish("rejected","Payment response payer does not match the expected payer.");
+  }
+  let payer=exp.payer;
+  if(!payer&&claim?.payer){
+    if(!ADDR.test(claim.payer))return finish("rejected","Payment response payer is not a valid address.");
+    payer=claim.payer.toLowerCase();
+  }
+
+  const pool=normalizeProviderPool(options.providers??net.providers);
+  const limits={...DEFAULT_LIMITS};
+  for(const key of Object.keys(DEFAULT_LIMITS))
+    if(Number.isFinite(options[key])&&options[key]>0)limits[key]=options[key];
+
+  const outcome=await runQuorum(pool,net,exp,payer,hash,fetcher,limits);
+  diagnostics=outcome.diagnostics;
+  return finish(outcome.verdict,outcome.reason,outcome.evidence?{evidence:outcome.evidence}:{});
+}
