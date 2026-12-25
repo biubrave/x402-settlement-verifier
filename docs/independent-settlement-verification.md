@@ -1,6 +1,6 @@
 # Independent settlement verification for x402: a technical note
 
-*2026-12-25. Author: biubrave. Disclosure: written with AI assistance and reviewed before publication.*
+*2026-12-25. Author: biubrave. Disclosure: written with AI assistance and reviewed before publication. Updated 2026-12-26 after public feedback: exact-amount matching, `contradictory` verdict, optional `authorizationNonce` binding.*
 
 ## The gap
 
@@ -13,20 +13,21 @@ An independent check does not fix a facilitator. It answers one narrower questio
 
 ## What "independent" means here
 
-The check takes the seller's own expectation — `network`, `payTo`, `amount` (USDC atomic units), optionally `payer`, `notBefore`, `notAfter` — plus either the settlement transaction hash or the base64 `PAYMENT-RESPONSE` header, and returns:
+The check takes the seller's own expectation — `network`, `payTo`, `amount` (USDC atomic units), optionally `payer`, `notBefore`, `notAfter`, `authorizationNonce` — plus either the settlement transaction hash or the base64 `PAYMENT-RESPONSE` header, and returns:
 
 | verdict | meaning |
 |---|---|
-| `settled` | finalized Circle USDC transfer to `payTo` for at least `amount`, agreed by two independent RPC providers |
+| `settled` | finalized Circle USDC transfer to `payTo` for exactly `amount`, agreed by two independent RPC providers |
 | `pending` | not mined yet, or mined but not at or below the `finalized` block |
-| `rejected` | reverted, wrong token, wrong recipient or payer, amount too low, outside the time window, or the payment response contradicts the expectation |
-| `unavailable` | fewer than two providers returned a usable result, providers disagreed, or a node was on the wrong chain |
+| `rejected` | reverted, wrong token, wrong recipient or payer, amount not exactly the expected value, missing matching `AuthorizationUsed` event when `authorizationNonce` is supplied, outside the time window, or the payment response contradicts the expectation |
+| `contradictory` | two or more providers answered and disagreed on verdict or transfer data; `observations` lists each provider and its verdict |
+| `unavailable` | fewer than two providers returned a usable result, or a node was on the wrong chain |
 
 Design choices that follow from "don't trust the intermediary":
 
-- **Two agreeing providers.** The first two distinct-hostname providers that complete successfully form the quorum and must agree on verdict and evidence fingerprint. A disagreement returns `unavailable` at once and no further providers are consulted: no majority vote, no searching for a pair that agrees.
+- **Two agreeing providers.** The first two distinct-hostname providers that complete successfully form the quorum and must agree on verdict and evidence fingerprint. A disagreement returns `contradictory` at once, with each completed provider's verdict in `observations`, and no further providers are consulted: no majority vote, no searching for a pair that agrees. `contradictory` and `unavailable` call for the same action (hold), but only `contradictory` means the nodes actually answered and differed.
 - **Finality, not inclusion.** The transfer must be at or below the `finalized` tag. On Base that is about 13 minutes after inclusion. This makes the check useful for reconciliation and post-incident evidence, and unsuitable as a synchronous release gate.
-- **Only Circle USDC, only real transfers.** A matching `Transfer` log must come from the Circle USDC contract on that chain, must be the only matching transfer, and must carry the same transaction and block hash as the receipt. Look-alike tokens are ignored.
+- **Only Circle USDC, only real transfers, exact amount.** A matching `Transfer` log must come from the Circle USDC contract on that chain, must be the only matching transfer, must carry the same transaction and block hash as the receipt, and must equal the expected `amount` exactly — "at least" would let a different buyer's same-price payment stand in for this purchase. Look-alike tokens are ignored. When `authorizationNonce` (the EIP-3009 nonce from the payment payload) is supplied, the same transaction must also contain a unique Circle USDC `AuthorizationUsed(authorizer, nonce)` event with the authorizer equal to the transfer sender, binding the transfer to that authorization.
 - **Facilitator claim is an input, not the answer.** Network, payer and transaction in the payment response are checked against the expectation before any RPC call; `facilitatorClaimContradicted` is `true` when the response claimed success but the chain says `rejected`.
 
 ## What we measured
@@ -42,9 +43,9 @@ These numbers are from one staging deployment and two fixed transactions. They s
 ## Limits
 
 - Base (`eip155:8453`) and Base Sepolia (`eip155:84532`), Circle native USDC, single `exact`-scheme transfers only. No `upto`, `batch-settlement`, `clearing`, `auth-capture`, non-EVM chains or look-alike tokens.
-- No nonce or replay registry: a replayed authorization that already settled is visible on chain as the same single transfer; deciding whether that transfer was "used" belongs to the seller's order book.
+- No nonce or replay registry: a replayed authorization that already settled is visible on chain as the same single transfer; deciding whether that transfer was "used" belongs to the seller's order book. The optional `authorizationNonce` check binds one transfer to one EIP-3009 authorization; it does not record that the nonce was used before.
 - Public RPC providers prune history (for example the last ~30 days on Pocket Network); very old transactions may come back `unavailable`.
-- Two agreeing providers are a consistency check, not proof of independent operators, and this is not a security audit.
+- Two agreeing providers are a consistency check, not proof of independent operators: independence is checked by hostname only, and two public endpoints can front the same backend. `evidence.providers` prints which two providers formed the quorum. This is not a security audit.
 - The staging endpoint has no SLA and holds no keys, moves no funds and stores nothing; Cloudflare Workers Logs keep invocation metadata and one structured `x402_verify` line per check for up to 7 days.
 
 ## Try it

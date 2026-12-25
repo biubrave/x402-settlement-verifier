@@ -66,7 +66,7 @@ test("HTTP adapter metadata and input normalization are strict", () => {
   assert.equal(X402_HTTP_PATH, "/v1/agent/verify-x402-settlement");
   assert.equal(X402_HTTP_SCHEMA, "biu-x402-settlement/v1");
   const normalized = normalizeX402HttpInput({
-    ...input, payer: PAYER, notBefore: 10, notAfter: 20
+    ...input, payer: PAYER, notBefore: 10, notAfter: 20, authorizationNonce: "0x" + "ab".repeat(32)
   });
   assert.equal(normalized.expected.network, NET);
   assert.equal(normalized.expected.payTo, PAY_TO);
@@ -74,6 +74,7 @@ test("HTTP adapter metadata and input normalization are strict", () => {
   assert.equal(normalized.expected.payer, PAYER);
   assert.equal(normalized.expected.notBefore, 10);
   assert.equal(normalized.expected.notAfter, 20);
+  assert.equal(normalized.expected.authorizationNonce, "0x" + "ab".repeat(32));
   assert.equal(normalized.transaction, HASH);
   assert.throws(() => normalizeX402HttpInput({ ...input, expectedNetwork: "base" }),
     error => error instanceof X402HttpInputError &&

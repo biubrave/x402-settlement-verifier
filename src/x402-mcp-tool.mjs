@@ -10,7 +10,7 @@ export const X402_TOOL_NAME = "verify_x402_settlement";
 
 export const X402_TOOL_CONFIG = Object.freeze({
   title: "Verify x402 settlement",
-  description: "Read-only check that an x402 payment really settled: a finalized Circle USDC transfer to payTo for at least amount on Base (eip155:8453) or Base Sepolia (eip155:84532), agreed by two independent RPC nodes. Pass the base64 X-PAYMENT-RESPONSE header and/or the settlement transaction hash. Returns settled, pending, rejected or unavailable, and flags when the facilitator claimed success but the chain disagrees. Does not move funds, hold keys or store data.",
+  description: "Read-only check that an x402 payment really settled: a finalized Circle USDC transfer to payTo for exactly amount on Base (eip155:8453) or Base Sepolia (eip155:84532), agreed by two independent RPC nodes. Pass the base64 X-PAYMENT-RESPONSE header and/or the settlement transaction hash; optionally pass the EIP-3009 authorizationNonce to require the matching AuthorizationUsed event. Returns settled, pending, rejected, contradictory or unavailable, and flags when the facilitator claimed success but the chain disagrees. Does not move funds, hold keys or store data.",
   annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true })
 });
 
@@ -26,6 +26,7 @@ export const X402_TOOL_INPUT_SCHEMA = Object.freeze({
     payer: { type: "string", pattern: ADDRESS },
     notBefore: { type: "integer", minimum: 0, description: "unix seconds" },
     notAfter: { type: "integer", minimum: 0, description: "unix seconds" },
+    authorizationNonce: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$", description: "EIP-3009 authorization nonce (bytes32) from the payment payload; when supplied, the transaction must contain the matching AuthorizationUsed event" },
     transaction: { type: "string", pattern: "^0x[0-9a-fA-F]{64}$" },
     paymentResponse: { type: "string", minLength: 1, maxLength: 3000, description: "base64 X-PAYMENT-RESPONSE header" }
   }
@@ -35,9 +36,9 @@ export function x402ToolHandler(fetcher, options = {}) {
   return async (input) => {
     let output;
     try {
-      const { network, payTo, amount, payer, notBefore, notAfter, transaction, paymentResponse } = input || {};
+      const { network, payTo, amount, payer, notBefore, notAfter, authorizationNonce, transaction, paymentResponse } = input || {};
       output = await verifySettlement({
-        expected: { network, payTo, amount, payer, notBefore, notAfter },
+        expected: { network, payTo, amount, payer, notBefore, notAfter, authorizationNonce },
         paymentResponse, transaction
       }, { transport: "mcp", ...options, fetcher });
     } catch (error) {

@@ -4,6 +4,8 @@
  * Does not touch chain.mjs (the checkout verifier); same checks, x402-shaped input. */
 
 export const TRANSFER_TOPIC="0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+/* Circle USDC (FiatTokenV2) AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce). */
+export const AUTHORIZATION_USED_TOPIC="0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5";
 export const USER_AGENT="BIU.BRAVE-x402-verifier/1.0";
 
 /* Each network has a pool of keyless public RPC providers. A verdict needs a quorum
@@ -115,12 +117,18 @@ export function normalizeExpectation(expected){
     throw new Error("Invalid amount; use USDC atomic units as a string.");
   const notBefore=seconds(expected.notBefore,"notBefore"),notAfter=seconds(expected.notAfter,"notAfter");
   if(notBefore!==null&&notAfter!==null&&notAfter<notBefore)throw new Error("notAfter is before notBefore.");
+  let authorizationNonce=null;
+  if(expected.authorizationNonce!=null){
+    if(typeof expected.authorizationNonce!=="string"||!HASH.test(expected.authorizationNonce))
+      throw new Error("Invalid authorizationNonce; use a 0x-prefixed 32-byte hex string.");
+    authorizationNonce=expected.authorizationNonce.toLowerCase();
+  }
   return {
     network:key,
     payTo:address(expected.payTo,"payTo"),
     amount:BigInt(expected.amount),
     payer:expected.payer==null?null:address(expected.payer,"payer"),
-    notBefore,notAfter
+    notBefore,notAfter,authorizationNonce
   };
 }
 
@@ -240,10 +248,20 @@ function analyze(snap,net,exp,payer,hash){
   if(matches.length>1)
     return {verdict:"rejected",reason:"More than one matching USDC transfer; ambiguous."};
   const m=matches[0];
-  if(m.amount<exp.amount)
-    return {verdict:"rejected",reason:"Transferred "+m.amount+" units, less than the expected "+exp.amount+"."};
+  if(m.amount!==exp.amount)
+    return {verdict:"rejected",reason:"Transferred "+m.amount+" units, "+(m.amount<exp.amount?"less":"more")+" than the expected "+exp.amount+"."};
   if((exp.notBefore!==null&&ts<exp.notBefore)||(exp.notAfter!==null&&ts>exp.notAfter))
     return {verdict:"rejected",reason:"Transfer is outside the expected time window."};
+  if(exp.authorizationNonce){
+    const used=receipt.logs.filter(log=>
+      lower(log?.address)===net.usdc&&log.removed!==true&&Array.isArray(log.topics)&&
+      log.topics.length===3&&lower(log.topics[0])===AUTHORIZATION_USED_TOPIC&&
+      topicAddress(log.topics[1])===m.from&&lower(log.topics[2])===exp.authorizationNonce&&
+      lower(log.transactionHash)===hash&&lower(log.blockHash)===lower(receipt.blockHash)&&
+      (log.blockNumber===undefined||quantity(log.blockNumber,"log block")===height));
+    if(used.length!==1)
+      return {verdict:"rejected",reason:"No unique Circle USDC AuthorizationUsed event for the supplied authorizationNonce and payer in this transaction."};
+  }
   const evidence={
     transaction:hash,blockNumber:height.toString(),blockHash:lower(receipt.blockHash),
     blockTimestamp:ts.toString(),token:net.usdc,from:m.from,to:m.to,
@@ -253,9 +271,10 @@ function analyze(snap,net,exp,payer,hash){
 }
 
 /* Quorum rule: the first two providers that complete successfully form the quorum.
- * Both must agree on verdict and evidence; a disagreement returns unavailable at once
- * and no further providers are consulted (no majority vote, no shopping for a pair).
- * Failed providers are retried at most once, within the overall time budget. */
+ * Both must agree on verdict and evidence. A disagreement returns contradictory at once,
+ * with each completed provider's verdict in observations, and no further providers are
+ * consulted (no majority vote, no shopping for a pair). Fewer than two successes is
+ * unavailable. Failed providers are retried at most once, within the overall time budget. */
 async function runQuorum(pool,net,exp,payer,hash,fetcher,limits){
   const startedAt=Date.now();
   const deadline=startedAt+limits.budgetMs;
@@ -271,12 +290,13 @@ async function runQuorum(pool,net,exp,payer,hash,fetcher,limits){
     if(successes.length<QUORUM)return null;
     const ordered=[...successes].sort((a,b)=>a.index-b.index);
     const first=ordered[0];
+    const observations=()=>ordered.map(item=>({provider:pool[item.index],verdict:item.value.verdict}));
     if(ordered.some(item=>item.value.verdict!==first.value.verdict))
-      return {verdict:"unavailable",reason:DISAGREE_REASON};
+      return {verdict:"contradictory",reason:DISAGREE_REASON,observations:observations()};
     if(first.value.verdict!=="settled")
       return {verdict:first.value.verdict,reason:first.value.reason};
     if(ordered.some(item=>item.value.fingerprint!==first.value.fingerprint))
-      return {verdict:"unavailable",reason:DIFFERENT_DATA_REASON};
+      return {verdict:"contradictory",reason:DIFFERENT_DATA_REASON,observations:observations()};
     const pair=ordered.slice(0,QUORUM);
     const [a,b]=pair;
     return {verdict:"settled",reason:SETTLED_REASON,evidence:{
@@ -357,7 +377,7 @@ function emitLog(sink,entry){
 }
 
 /* verifySettlement({expected, paymentResponse?, transaction?}, {fetcher?, providers?, transport?, log?, ...limits})
- * verdict: settled | pending | rejected | unavailable. Never throws for chain state;
+ * verdict: settled | pending | rejected | contradictory | unavailable. Never throws for chain state;
  * throws only for invalid input. One structured JSON log line is written per check via
  * options.log (default: console.log). The log never contains request bodies, the
  * paymentResponse header or caller-supplied fields other than the transaction hash. */
@@ -422,5 +442,8 @@ export async function verifySettlement(input,options={}){
 
   const outcome=await runQuorum(pool,net,exp,payer,hash,fetcher,limits);
   diagnostics=outcome.diagnostics;
-  return finish(outcome.verdict,outcome.reason,outcome.evidence?{evidence:outcome.evidence}:{});
+  return finish(outcome.verdict,outcome.reason,{
+    ...(outcome.evidence?{evidence:outcome.evidence}:{}),
+    ...(outcome.observations?{observations:outcome.observations}:{})
+  });
 }

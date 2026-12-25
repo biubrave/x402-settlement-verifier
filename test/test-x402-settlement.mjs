@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {verifySettlement,decodePaymentResponse,normalizeExpectation,normalizeProviderPool,
-  NETWORKS,TRANSFER_TOPIC,USER_AGENT}
+  NETWORKS,TRANSFER_TOPIC,AUTHORIZATION_USED_TOPIC,USER_AGENT}
   from "../src/x402-settlement.mjs";
 
 const NET="eip155:84532";
@@ -24,6 +24,14 @@ function transferLog({token=USDC,from=PAYER,to=PAY_TO,amount=1000,
   return {address:token,topics:[TRANSFER_TOPIC,pad(from),pad(to)],
     data:"0x"+BigInt(amount).toString(16).padStart(64,"0"),
     transactionHash,blockHash,logIndex:"0x0",removed:false};
+}
+
+const NONCE="0x"+"7a".repeat(32);
+
+function authorizationUsedLog({token=USDC,from=PAYER,nonce=NONCE,
+  transactionHash=HASH,blockHash=BLOCK_HASH}={}){
+  return {address:token,topics:[AUTHORIZATION_USED_TOPIC,pad(from),nonce],
+    data:"0x",transactionHash,blockHash,logIndex:"0x0",removed:false};
 }
 
 /* One provider's view of the chain. */
@@ -122,6 +130,13 @@ test("rejected: amount too low, and facilitator success claim is flagged as cont
   assert.equal(logs[0].includes(PAY_TO),false,"log must not contain the request body");
 });
 
+test("rejected: amount higher than expected (exact match required for the exact scheme)",async()=>{
+  const {fetcher}=allNodes({logs:[transferLog({amount:1001})]});
+  const r=await verifySettlement({expected,transaction:HASH},{fetcher,log:silent});
+  assert.equal(r.verdict,"rejected");
+  assert.equal(r.reason,"Transferred 1001 units, more than the expected 1000.");
+});
+
 test("rejected: look-alike token contract is ignored",async()=>{
   const fake="0x"+"22".repeat(20);
   const {fetcher}=allNodes({logs:[transferLog({token:fake})]});
@@ -157,14 +172,20 @@ test("unavailable: a wrong-chain provider is disqualified while two others still
   assert.equal(r.evidence.providers.includes(POOL[0]),false);
 });
 
-test("unavailable: disagreeing quorum returns at once and no further providers are consulted",async()=>{
+test("contradictory: disagreeing quorum returns at once with per-provider observations and no further providers are consulted",async()=>{
   const {fetcher,calls}=fetcherFor({
     [POOL[0]]:node({finalized:99}),
     [POOL[1]]:node()
   },{defaultNode:node()});
   const r=await verifySettlement({expected,transaction:HASH},{fetcher,log:silent});
-  assert.equal(r.verdict,"unavailable");
+  assert.equal(r.verdict,"contradictory");
   assert.equal(r.reason,"Independent nodes disagree; try again.");
+  assert.deepEqual(r.observations,[
+    {provider:POOL[0],verdict:"pending"},
+    {provider:POOL[1],verdict:"settled"},
+    {provider:POOL[2],verdict:"settled"}
+  ]);
+  assert.equal(r.evidence,undefined);
   const called=new Set(calls.map(c=>c.url));
   assert.equal(called.has(POOL[3]),false);
   assert.equal(called.has(POOL[4]),false);
@@ -255,8 +276,9 @@ test("audit regressions: malformed from topic, log block mismatch, canonical log
     [POOL[2]]:node({status:"0x0"})
   },{defaultNode:node()});
   r=await verifySettlement({expected,transaction:HASH},{fetcher:f3.fetcher,log:silent});
-  assert.equal(r.verdict,"unavailable");
+  assert.equal(r.verdict,"contradictory");
   assert.equal(r.reason,"Independent nodes disagree; try again.");
+  assert.deepEqual(r.observations.map(o=>o.verdict),["settled","settled","rejected"]);
 
   // 5. Cancelled in-flight provider records accurate attempt count in structured logs
   const logs=[];
@@ -286,6 +308,35 @@ test("rejected before any RPC call: payment response network or payer mismatch",
   assert.equal(logs[0].attempts,0);
   assert.deepEqual(logs[0].providers,[]);
   assert.deepEqual(logs[0].quorum,[]);
+});
+
+test("authorizationNonce: optional EIP-3009 AuthorizationUsed binding must match sender and nonce",async()=>{
+  const withNonce={...expected,payer:PAYER,authorizationNonce:NONCE};
+  // Matching AuthorizationUsed event from the transfer sender settles.
+  let f=allNodes({logs:[authorizationUsedLog(),transferLog()]});
+  let r=await verifySettlement({expected:withNonce,transaction:HASH},{fetcher:f.fetcher,log:silent});
+  assert.equal(r.verdict,"settled");
+  assert.equal(r.evidence.amount,"1000");
+  // Uppercase hex nonce is canonicalized before comparison.
+  r=await verifySettlement({expected:{...withNonce,authorizationNonce:NONCE.toUpperCase().replace("0X","0x")},transaction:HASH},{fetcher:f.fetcher,log:silent});
+  assert.equal(r.verdict,"settled");
+  // Missing AuthorizationUsed event is rejected.
+  f=allNodes({logs:[transferLog()]});
+  r=await verifySettlement({expected:withNonce,transaction:HASH},{fetcher:f.fetcher,log:silent});
+  assert.equal(r.verdict,"rejected");
+  assert.match(r.reason,/AuthorizationUsed/);
+  // Different nonce is rejected.
+  f=allNodes({logs:[authorizationUsedLog({nonce:"0x"+"7b".repeat(32)}),transferLog()]});
+  r=await verifySettlement({expected:withNonce,transaction:HASH},{fetcher:f.fetcher,log:silent});
+  assert.equal(r.verdict,"rejected");
+  // AuthorizationUsed from a different authorizer is rejected.
+  f=allNodes({logs:[authorizationUsedLog({from:"0x"+"44".repeat(20)}),transferLog()]});
+  r=await verifySettlement({expected:withNonce,transaction:HASH},{fetcher:f.fetcher,log:silent});
+  assert.equal(r.verdict,"rejected");
+  // Without authorizationNonce the extra event is ignored (backward compatible).
+  r=await verifySettlement({expected,transaction:HASH},{fetcher:allNodes({logs:[authorizationUsedLog(),transferLog()]}).fetcher,log:silent});
+  assert.equal(r.verdict,"settled");
+  assert.throws(()=>normalizeExpectation({...expected,authorizationNonce:"0x1234"}),/authorizationNonce/);
 });
 
 test("input validation and header decoding",async()=>{

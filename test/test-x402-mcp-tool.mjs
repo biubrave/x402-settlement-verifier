@@ -37,6 +37,8 @@ test("tool metadata is read-only and the schema is closed", () => {
   assert.equal(X402_TOOL_CONFIG.annotations.destructiveHint, false);
   assert.deepEqual(X402_TOOL_INPUT_SCHEMA.required, ["network", "payTo", "amount"]);
   assert.equal(X402_TOOL_INPUT_SCHEMA.additionalProperties, false);
+  assert.equal(X402_TOOL_INPUT_SCHEMA.properties.authorizationNonce.pattern, "^0x[0-9a-fA-F]{64}$");
+  assert.match(X402_TOOL_CONFIG.description, /contradictory/);
 });
 
 test("handler returns settled evidence as text and structured content", async () => {

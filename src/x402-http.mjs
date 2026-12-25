@@ -6,10 +6,10 @@ export const X402_HTTP_SCHEMA = "biu-x402-settlement/v1";
 
 const ALLOWED_FIELDS = new Set([
   "network", "payTo", "amount", "payer", "notBefore", "notAfter",
-  "transaction", "paymentResponse"
+  "authorizationNonce", "transaction", "paymentResponse"
 ]);
 const REQUIRED_STRINGS = ["network", "payTo", "amount"];
-const OPTIONAL_STRINGS = ["payer", "transaction", "paymentResponse"];
+const OPTIONAL_STRINGS = ["payer", "authorizationNonce", "transaction", "paymentResponse"];
 const TIME_FIELDS = ["notBefore", "notAfter"];
 
 export class X402HttpInputError extends Error {
@@ -34,7 +34,7 @@ export function normalizeX402HttpInput(input) {
   if (REQUIRED_STRINGS.some(field => typeof input[field] !== "string") ||
       OPTIONAL_STRINGS.some(field => input[field] !== undefined && typeof input[field] !== "string")) {
     throw new X402HttpInputError("INVALID_FIELD_TYPES",
-      "network, payTo and amount must be strings; payer, transaction and paymentResponse must be strings when supplied.");
+      "network, payTo and amount must be strings; payer, authorizationNonce, transaction and paymentResponse must be strings when supplied.");
   }
   if (TIME_FIELDS.some(field => input[field] !== undefined &&
       (!Number.isSafeInteger(input[field]) || input[field] < 0))) {
@@ -51,7 +51,8 @@ export function normalizeX402HttpInput(input) {
       amount: input.amount,
       payer: input.payer,
       notBefore: input.notBefore,
-      notAfter: input.notAfter
+      notAfter: input.notAfter,
+      authorizationNonce: input.authorizationNonce
     },
     paymentResponse: input.paymentResponse,
     transaction: input.transaction

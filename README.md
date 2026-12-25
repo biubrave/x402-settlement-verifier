@@ -11,7 +11,7 @@ This tool answers one question instead: **is there a finalized Circle USDC trans
 Staging, read-only, no SLA, not audited. Not a production or mainnet payment component.
 
 - Base (`eip155:8453`) and Base Sepolia (`eip155:84532`), Circle native USDC.
-- `exact`-scheme single transfers only (EIP-3009 `transferWithAuthorization` produces exactly one `Transfer` log). It does not cover `upto`, `batch-settlement`, `clearing`, `auth-capture`, non-EVM networks or look-alike tokens, and it keeps no nonce or replay registry.
+- `exact`-scheme single transfers only (EIP-3009 `transferWithAuthorization` produces exactly one `Transfer` log). It does not cover `upto`, `batch-settlement`, `clearing`, `auth-capture`, non-EVM networks or look-alike tokens, and it keeps no nonce or replay registry. When you pass the optional `authorizationNonce` from the payment payload, it also requires the matching Circle USDC `AuthorizationUsed(authorizer, nonce)` event in the same transaction.
 - `settled` requires the transaction to be at or below the `finalized` block, about 13 minutes after inclusion on Base. It is for asynchronous confirmation, reconciliation and post-incident evidence, **not** a synchronous release gate.
 - A public staging endpoint is available: `POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement` (free, rate-limited, server-to-server). It is a demo service without SLA; you can also run the code yourself with your own RPC access.
 
@@ -27,7 +27,8 @@ const result = await verifySettlement({
     amount: "1000",                   // USDC atomic units (6 decimals): 1000 = $0.001
     payer: "0x…",                     // optional
     notBefore: 1767000000,            // optional, unix seconds
-    notAfter: 1767000600              // optional, unix seconds
+    notAfter: 1767000600,             // optional, unix seconds
+    authorizationNonce: "0x…"         // optional, EIP-3009 authorization nonce (bytes32) from the payment payload
   },
   paymentResponse: "<base64 X-PAYMENT-RESPONSE header>", // and/or
   transaction: "0x…"                                     // the settlement tx hash
@@ -38,20 +39,21 @@ const result = await verifySettlement({
 
 | verdict | meaning |
 |---|---|
-| `settled` | finalized Circle USDC transfer to `payTo`, at least `amount`, agreed by two independent providers; `evidence` holds block, hash, from, to, amount |
+| `settled` | finalized Circle USDC transfer to `payTo` for exactly `amount`, agreed by two independent providers; `evidence` holds block, hash, from, to, amount |
 | `pending` | not mined yet, or mined but not L1-finalized (about 13 minutes on Base) |
-| `rejected` | reverted, wrong token, wrong recipient or payer, amount too low, outside the time window, or the payment response contradicts the expectation |
-| `unavailable` | fewer than two providers returned a usable result, providers disagreed, or a node was on the wrong chain; try again |
+| `rejected` | reverted, wrong token, wrong recipient or payer, amount not exactly the expected value, missing matching `AuthorizationUsed` event when `authorizationNonce` is supplied, outside the time window, or the payment response contradicts the expectation |
+| `contradictory` | two or more providers completed successfully but disagreed on verdict or transfer data; `observations` lists each completed provider and its verdict; hold and retry later |
+| `unavailable` | fewer than two providers returned a usable result, or a node was on the wrong chain; try again |
 
 `facilitatorClaimContradicted` is `true` when the payment response said `success: true` but the verdict is `rejected`. Every result carries `readOnly: true` and `stored: false`.
 
 ## What it checks
 
 - **Provider pool.** Each network lists several keyless public RPC providers (Base: `mainnet.base.org`, PublicNode, dRPC, Tenderly Gateway, Pocket Network, thirdweb; Base Sepolia: `sepolia.base.org`, PublicNode, Tenderly Gateway, thirdweb, Pocket Network). At least two distinct hostnames are required and duplicates are rejected before any network call.
-- **Quorum of two.** Up to three providers are contacted concurrently. The first two that complete successfully form the quorum and must agree on verdict and evidence fingerprint. A disagreement returns `unavailable` at once and no further providers are consulted (no majority vote, no searching for a pair that agrees). Fewer than two successes is `unavailable`.
+- **Quorum of two.** Up to three providers are contacted concurrently. The first two that complete successfully form the quorum and must agree on verdict and evidence fingerprint. A disagreement returns `contradictory` at once, with `observations` (`provider`, `verdict`) for each completed provider, and no further providers are consulted (no majority vote, no searching for a pair that agrees). Fewer than two successes is `unavailable`.
 - **Bounded retry and budget.** A failed provider is retried at most once, only if a second success is still needed, inside a 15-second overall budget. Each RPC call has an 8-second timeout. At most 8 provider attempts (at most 40 outbound RPC calls) are made per check.
 - **Per-provider checks.** `eth_chainId` must match the network (a wrong-chain provider is disqualified). Transaction, receipt and block must agree on hash, block hash and height; a matching Transfer log must carry the same transaction hash and receipt block hash; block not in the future.
-- **Finality.** The block must be at or below the `finalized` tag. Only `Transfer` logs from Circle USDC (Base `0x8335…2913`, Base Sepolia `0x036c…cf7e`) count; look-alike tokens are ignored. Exactly one matching transfer to `payTo` (and from the payer when known).
+- **Finality.** The block must be at or below the `finalized` tag. Only `Transfer` logs from Circle USDC (Base `0x8335…2913`, Base Sepolia `0x036c…cf7e`) count; look-alike tokens are ignored. Exactly one matching transfer to `payTo` (and from the payer when known) for **exactly** `amount` — the `exact` scheme has no over- or under-payment tolerance. When `authorizationNonce` is supplied, the same transaction must contain a unique Circle USDC `AuthorizationUsed(authorizer, nonce)` event whose authorizer is the transfer sender, which binds the transfer to that EIP-3009 authorization rather than to a same-price transfer from another buyer.
 - **Payment response.** Network, payer and transaction in the payment response are checked against the expectation before any RPC call.
 - Requests send an explicit `User-Agent: BIU.BRAVE-x402-verifier/1.0`, `redirect: "error"` and `credentials: "omit"`.
 
@@ -67,16 +69,17 @@ const result = await verifySettlement({
   "payer": "0x…",
   "notBefore": 1767000000,
   "notAfter": 1767000600,
+  "authorizationNonce": "0x…",
   "transaction": "0x…",
   "paymentResponse": "<base64 X-PAYMENT-RESPONSE header>"
 }
 ```
 
-`network`, `payTo` and `amount` are required; supply `transaction`, `paymentResponse`, or both. Unknown fields are rejected. A valid request returns HTTP 200 with `ok: true`, `schema: "biu-x402-settlement/v1"`, `readOnly: true`, `stored: false`, `fundsMoved: false` and the verifier result.
+`network`, `payTo` and `amount` are required; supply `transaction`, `paymentResponse`, or both. Optional: `payer`, `notBefore`, `notAfter`, `authorizationNonce`. Unknown fields are rejected. A valid request returns HTTP 200 with `ok: true`, `schema: "biu-x402-settlement/v1"`, `readOnly: true`, `stored: false`, `fundsMoved: false` and the verifier result.
 
 ## MCP tool
 
-`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `transaction`, `paymentResponse`). The staging endpoint serves it at `POST https://biu-agent-api-staging.yfsign88.workers.dev/mcp` (Streamable HTTP, stateless JSON responses).
+`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `authorizationNonce`, `transaction`, `paymentResponse`). The staging endpoint serves it at `POST https://biu-agent-api-staging.yfsign88.workers.dev/mcp` (Streamable HTTP, stateless JSON responses).
 
 ## Structured logs
 
@@ -117,14 +120,15 @@ No dependencies. Node 20+.
 npm test
 ```
 
-The tests use mock fetchers (no network) and cover the quorum, failover, retry, time budget, wrong-chain disqualification, no-shopping on disagreement, pool validation, the structured log line and the HTTP/MCP adapters.
+The tests use mock fetchers (no network) and cover the quorum, failover, retry, time budget, wrong-chain disqualification, `contradictory` with per-provider observations, exact-amount matching, optional `authorizationNonce` binding, pool validation, the structured log line and the HTTP/MCP adapters.
 
 ## Limits worth knowing
 
 - Public RPC providers prune history: most serve only recent blocks (for example the last ~30 days on Pocket Network). Very old transactions may come back `unavailable` because too few providers can serve them.
 - Some official RPC endpoints rate-limit datacenter egress heavily (observed: `mainnet.base.org` returning HTTP 429 to Cloudflare Workers); the pool is designed to route around such failures.
 - `unavailable` is a normal verdict. It means the check could not be completed, not that payment failed.
-- This is not a security audit and not a guarantee against a compromised RPC provider. Two agreeing providers are a consistency check, not proof of independent operators.
+- `contradictory` is also a normal verdict: the providers answered and disagreed. Hold as you would on `unavailable`, but the disagreement is itself a signal to investigate (fork, lying provider, or a bad observation).
+- This is not a security audit and not a guarantee against a compromised RPC provider. Two agreeing providers are a consistency check, not proof of independent operators: independence is checked by hostname only, and two public endpoints can front the same backend. `evidence.providers` prints which two providers formed the quorum.
 
 ## Feedback
 
