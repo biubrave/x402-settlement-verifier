@@ -220,12 +220,55 @@ test("provider pool: at least two distinct hostnames, no duplicates, validated b
   assert.throws(()=>normalizeProviderPool(["https://example.org/a","https://EXAMPLE.org./b"]),
     /Duplicate RPC provider hostname/);
   assert.throws(()=>normalizeProviderPool([POOL[0],"not a url"]),/Invalid RPC provider URL/);
+  assert.throws(()=>normalizeProviderPool([POOL[0],"https://user:pass@example.org"]),/credentials/);
   const f=allNodes();
   await assert.rejects(
     verifySettlement({expected,transaction:HASH},{fetcher:f.fetcher,providers:[POOL[0],POOL[0]],log:silent}),
     /Duplicate RPC provider hostname/
   );
   assert.equal(f.calls.length,0);
+});
+
+test("audit regressions: malformed from topic, log block mismatch, canonical logIndex, and 3-way concurrent disagreement",async()=>{
+  // 1. Malformed from topic (dirty upper bytes) must not settle when payer is omitted
+  const badFromLog={...transferLog(),topics:[TRANSFER_TOPIC,"0x"+"ff".repeat(12)+PAYER.slice(2),pad(PAY_TO)]};
+  let r=await verifySettlement({expected,transaction:HASH},{fetcher:allNodes({logs:[badFromLog]}).fetcher,log:silent});
+  assert.equal(r.verdict,"unavailable");
+
+  // 2. Log blockNumber mismatch must not settle
+  const badBlockNumLog={...transferLog(),blockNumber:hex(101)};
+  r=await verifySettlement({expected,transaction:HASH},{fetcher:allNodes({logs:[badBlockNumLog]}).fetcher,log:silent});
+  assert.equal(r.verdict,"unavailable");
+
+  // 3. Equivalent logIndex hex formats ("0x0A" vs "0xa") agree and normalize to "0xa"
+  const logUpper={...transferLog(),logIndex:"0x0A"};
+  const logLower={...transferLog(),logIndex:"0xa"};
+  const fCase=fetcherFor({[POOL[0]]:node({logs:[logUpper]}),[POOL[1]]:node({logs:[logLower]})});
+  r=await verifySettlement({expected,transaction:HASH},{fetcher:fCase.fetcher,providers:[POOL[0],POOL[1]],log:silent});
+  assert.equal(r.verdict,"settled");
+  assert.equal(r.evidence.logIndex,"0xa");
+
+  // 4. Contradictory 3rd concurrent provider completing in the same batch must not be ignored
+  const f3=fetcherFor({
+    [POOL[0]]:node(),
+    [POOL[1]]:node(),
+    [POOL[2]]:node({status:"0x0"})
+  },{defaultNode:node()});
+  r=await verifySettlement({expected,transaction:HASH},{fetcher:f3.fetcher,log:silent});
+  assert.equal(r.verdict,"unavailable");
+  assert.equal(r.reason,"Independent nodes disagree; try again.");
+
+  // 5. Cancelled in-flight provider records accurate attempt count in structured logs
+  const logs=[];
+  const fCancel=fetcherFor({
+    [POOL[0]]:node(),
+    [POOL[1]]:node(),
+    [POOL[2]]:node({hang:true})
+  });
+  r=await verifySettlement({expected,transaction:HASH},{fetcher:fCancel.fetcher,providers:[POOL[0],POOL[1],POOL[2]],log:line=>logs.push(JSON.parse(line))});
+  assert.equal(r.verdict,"settled");
+  assert.equal(logs[0].providers[2].outcome,"cancelled");
+  assert.equal(logs[0].providers[2].attempts,1);
 });
 
 test("rejected before any RPC call: payment response network or payer mismatch",async()=>{

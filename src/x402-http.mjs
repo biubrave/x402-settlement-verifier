@@ -58,7 +58,7 @@ export function normalizeX402HttpInput(input) {
   };
 }
 
-export async function verifyX402Http(input, fetcher = fetch, options = {}) {
+export async function verifyX402Http(input, fetcher = (...args) => globalThis.fetch(...args), options = {}) {
   const result = await verifySettlement(normalizeX402HttpInput(input), { transport: "http", ...options, fetcher });
   return {
     ok: true,

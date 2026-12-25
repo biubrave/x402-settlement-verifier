@@ -93,7 +93,7 @@ export function decodePaymentResponse(header){
   let body;
   try{
     const bin=atob(header.trim());
-    body=JSON.parse(new TextDecoder().decode(Uint8Array.from(bin,c=>c.charCodeAt(0))));
+    body=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(bin,c=>c.charCodeAt(0))));
   }catch{throw new Error("Payment response is not base64 JSON.");}
   if(!body||typeof body!=="object"||Array.isArray(body))
     throw new Error("Payment response is not a JSON object.");
@@ -136,6 +136,8 @@ export function normalizeProviderPool(providers){
     try{url=new URL(value.trim());}catch{throw new Error("Invalid RPC provider URL.");}
     if(!["https:","http:"].includes(url.protocol)||!url.hostname)
       throw new Error("Invalid RPC provider URL.");
+    if(url.username||url.password)
+      throw new Error("RPC provider URL must not include credentials.");
     const host=url.hostname.toLowerCase().replace(/\.$/,"");
     if(seen.has(host))throw new Error("Duplicate RPC provider hostname: "+host);
     seen.add(host);
@@ -162,8 +164,8 @@ async function rpc(url,method,params,fetcher,{timeoutMs,signal}){
   const controller=new AbortController();
   let timedOut=false;
   const timer=setTimeout(()=>{timedOut=true;controller.abort();},timeoutMs);
-  const onAbort=()=>controller.abort();
-  if(signal){if(signal.aborted)controller.abort();else signal.addEventListener("abort",onAbort,{once:true});}
+  const onAbort=()=>{clearTimeout(timer);controller.abort();};
+  if(signal){if(signal.aborted){clearTimeout(timer);controller.abort();}else signal.addEventListener("abort",onAbort,{once:true});}
   try{
     const res=await fetcher(url,{
       method:"POST",cache:"no-store",redirect:"error",credentials:"omit",
@@ -223,11 +225,15 @@ function analyze(snap,net,exp,payer,hash){
     if(lower(log?.address)!==net.usdc||log.removed===true||!Array.isArray(log.topics)||
        log.topics.length!==3||lower(log.topics[0])!==TRANSFER_TOPIC)continue;
     const from=topicAddress(log.topics[1]),to=topicAddress(log.topics[2]);
-    if(to!==exp.payTo||(payer&&from!==payer))continue;
+    if(to!==exp.payTo)continue;
+    if(!from)throw new Error("Malformed USDC transfer");
+    if(payer&&from!==payer)continue;
     if(!DATA32.test(log.data||""))throw new Error("Malformed USDC transfer");
-    if(lower(log.transactionHash)!==hash||lower(log.blockHash)!==lower(receipt.blockHash))
+    if(lower(log.transactionHash)!==hash||lower(log.blockHash)!==lower(receipt.blockHash)||
+       (log.blockNumber!==undefined&&quantity(log.blockNumber,"log block")!==height))
       throw new Error("Transfer log does not match receipt");
-    matches.push({from,to,amount:BigInt(log.data),logIndex:log.logIndex??null});
+    const logIndex=log.logIndex==null?null:"0x"+quantity(log.logIndex,"log index").toString(16);
+    matches.push({from,to,amount:BigInt(log.data),logIndex});
   }
   if(matches.length===0)
     return {verdict:"rejected",reason:"No Circle USDC transfer to payTo"+(payer?" from this payer":"")+" in this transaction."};
@@ -263,11 +269,16 @@ async function runQuorum(pool,net,exp,payer,hash,fetcher,limits){
 
   const decide=()=>{
     if(successes.length<QUORUM)return null;
-    const pair=[...successes].sort((a,b)=>a.index-b.index).slice(0,QUORUM);
+    const ordered=[...successes].sort((a,b)=>a.index-b.index);
+    const first=ordered[0];
+    if(ordered.some(item=>item.value.verdict!==first.value.verdict))
+      return {verdict:"unavailable",reason:DISAGREE_REASON};
+    if(first.value.verdict!=="settled")
+      return {verdict:first.value.verdict,reason:first.value.reason};
+    if(ordered.some(item=>item.value.fingerprint!==first.value.fingerprint))
+      return {verdict:"unavailable",reason:DIFFERENT_DATA_REASON};
+    const pair=ordered.slice(0,QUORUM);
     const [a,b]=pair;
-    if(a.value.verdict!==b.value.verdict)return {verdict:"unavailable",reason:DISAGREE_REASON};
-    if(a.value.verdict!=="settled")return {verdict:a.value.verdict,reason:a.value.reason};
-    if(a.value.fingerprint!==b.value.fingerprint)return {verdict:"unavailable",reason:DIFFERENT_DATA_REASON};
     return {verdict:"settled",reason:SETTLED_REASON,evidence:{
       ...a.value.evidence,
       finalizedHeight:(a.value.finalizedHeight<b.value.finalizedHeight?a.value.finalizedHeight:b.value.finalizedHeight).toString(),
@@ -304,10 +315,13 @@ async function runQuorum(pool,net,exp,payer,hash,fetcher,limits){
     if(pending.size===0)break;
     const remaining=deadline-Date.now();
     if(remaining<=0)break;
-    await Promise.race([
-      Promise.race([...pending.values()].map(entry=>entry.promise)),
-      new Promise(resolve=>setTimeout(resolve,remaining))
-    ]);
+    let budgetTimer;
+    try{
+      await Promise.race([
+        Promise.race([...pending.values()].map(entry=>entry.promise)),
+        new Promise(resolve=>{budgetTimer=setTimeout(resolve,remaining);})
+      ]);
+    }finally{clearTimeout(budgetTimer);}
     if(Date.now()>=deadline&&![...pending.values()].some(entry=>entry.done))break;
     for(const [index,entry] of [...pending]){
       if(!entry.done)continue;
@@ -323,14 +337,14 @@ async function runQuorum(pool,net,exp,payer,hash,fetcher,limits){
         if(entry.result.error.retryable&&attempts[index]<limits.maxAttemptsPerProvider&&totalAttempts<limits.maxAttempts)
           queue.push(index);
       }
-      decision=decide();
-      if(decision)break;
     }
+    decision=decide();
   }
 
   const cancelled=decision!==null;
   for(const [index,entry] of pending){
     entry.controller.abort();
+    diagnostics[index].attempts=attempts[index];
     if(diagnostics[index].outcome==="skipped")diagnostics[index].outcome=cancelled?"cancelled":"timeout";
   }
   const result=decision??{verdict:"unavailable",reason:UNAVAILABLE_REASON};
@@ -349,7 +363,7 @@ function emitLog(sink,entry){
  * paymentResponse header or caller-supplied fields other than the transaction hash. */
 export async function verifySettlement(input,options={}){
   const startedAt=Date.now();
-  const fetcher=options.fetcher??fetch;
+  const fetcher=options.fetcher??((...args)=>globalThis.fetch(...args));
   const exp=normalizeExpectation(input?.expected);
   const net=NETWORKS[exp.network];
   const claim=input?.paymentResponse==null?null:decodePaymentResponse(input.paymentResponse);
