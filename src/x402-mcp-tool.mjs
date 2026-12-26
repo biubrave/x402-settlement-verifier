@@ -10,7 +10,7 @@ export const X402_TOOL_NAME = "verify_x402_settlement";
 
 export const X402_TOOL_CONFIG = Object.freeze({
   title: "Verify x402 settlement",
-  description: "Read-only check that an x402 payment really settled: a finalized Circle USDC transfer to payTo for exactly amount on Base (eip155:8453) or Base Sepolia (eip155:84532), agreed by two independent RPC nodes. Pass the base64 X-PAYMENT-RESPONSE header and/or the settlement transaction hash; optionally pass the EIP-3009 authorizationNonce to require the matching AuthorizationUsed event. Returns settled, pending, rejected, contradictory or unavailable, and flags when the facilitator claimed success but the chain disagrees. Does not move funds, hold keys or store data.",
+  description: "Read-only check that an x402 payment really settled: a finalized Circle USDC transfer to payTo for exactly amount on Base (eip155:8453) or Base Sepolia (eip155:84532), agreed by two independent RPC nodes. Pass the base64 X-PAYMENT-RESPONSE header and/or the settlement transaction hash; optionally pass the EIP-3009 authorizationNonce to require the matching AuthorizationUsed event. Returns settled, pending, rejected, contradictory or unavailable, and flags when the facilitator claimed success but the chain disagrees; a settled result carries boundBy: authorization (nonce matched) or amount-only. Does not move funds, hold keys or store data.",
   annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true })
 });
 

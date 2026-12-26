@@ -81,6 +81,7 @@ test("settled: first two agreeing providers form the quorum; request carries UA 
   const logs=[];
   const r=await verifySettlement({expected,transaction:HASH},{fetcher,log:line=>logs.push(JSON.parse(line))});
   assert.equal(r.verdict,"settled");
+  assert.equal(r.boundBy,"amount-only","settled without authorizationNonce is bound by exact amount only");
   assert.equal(r.reason,"Finalized Circle USDC transfer matches the expected payment.");
   assert.equal(r.evidence.amount,"1000");
   assert.equal(r.evidence.to,PAY_TO.toLowerCase());
@@ -98,6 +99,7 @@ test("settled: first two agreeing providers form the quorum; request carries UA 
   assert.equal(logs[0].event,"x402_verify");
   assert.equal(logs[0].transport,"library");
   assert.equal(logs[0].verdict,"settled");
+  assert.equal(logs[0].boundBy,"amount-only");
   assert.equal(logs[0].network,NET);
   assert.equal(logs[0].transaction,HASH);
   assert.equal(logs[0].attempts,3);
@@ -123,6 +125,7 @@ test("rejected: amount too low, and facilitator success claim is flagged as cont
   const logs=[];
   const r=await verifySettlement({expected,paymentResponse},{fetcher,log:line=>logs.push(line)});
   assert.equal(r.verdict,"rejected");
+  assert.equal(r.boundBy,undefined,"boundBy is only present on settled results");
   assert.equal(r.reason,"Transferred 999 units, less than the expected 1000.");
   assert.equal(r.facilitatorClaimedSuccess,true);
   assert.equal(r.facilitatorClaimContradicted,true);
@@ -312,10 +315,13 @@ test("rejected before any RPC call: payment response network or payer mismatch",
 
 test("authorizationNonce: optional EIP-3009 AuthorizationUsed binding must match sender and nonce",async()=>{
   const withNonce={...expected,payer:PAYER,authorizationNonce:NONCE};
-  // Matching AuthorizationUsed event from the transfer sender settles.
+  // Matching AuthorizationUsed event from the transfer sender settles and is bound by the named authorization.
   let f=allNodes({logs:[authorizationUsedLog(),transferLog()]});
-  let r=await verifySettlement({expected:withNonce,transaction:HASH},{fetcher:f.fetcher,log:silent});
+  let logs=[];
+  let r=await verifySettlement({expected:withNonce,transaction:HASH},{fetcher:f.fetcher,log:line=>logs.push(JSON.parse(line))});
   assert.equal(r.verdict,"settled");
+  assert.equal(r.boundBy,"authorization");
+  assert.equal(logs[0].boundBy,"authorization");
   assert.equal(r.evidence.amount,"1000");
   // Uppercase hex nonce is canonicalized before comparison.
   r=await verifySettlement({expected:{...withNonce,authorizationNonce:NONCE.toUpperCase().replace("0X","0x")},transaction:HASH},{fetcher:f.fetcher,log:silent});

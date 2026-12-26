@@ -377,9 +377,11 @@ function emitLog(sink,entry){
 }
 
 /* verifySettlement({expected, paymentResponse?, transaction?}, {fetcher?, providers?, transport?, log?, ...limits})
- * verdict: settled | pending | rejected | contradictory | unavailable. Never throws for chain state;
- * throws only for invalid input. One structured JSON log line is written per check via
- * options.log (default: console.log). The log never contains request bodies, the
+ * verdict: settled | pending | rejected | contradictory | unavailable. A settled result also
+ * carries boundBy: "authorization" when authorizationNonce was supplied and matched, or
+ * "amount-only" when no nonce was supplied (the rule that produced the verdict). Never throws
+ * for chain state; throws only for invalid input. One structured JSON log line is written per
+ * check via options.log (default: console.log). The log never contains request bodies, the
  * paymentResponse header or caller-supplied fields other than the transaction hash. */
 export async function verifySettlement(input,options={}){
   const startedAt=Date.now();
@@ -395,9 +397,13 @@ export async function verifySettlement(input,options={}){
   let diagnostics={attempts:0,providers:[],quorum:[]};
 
   const finish=(verdict,reason,extra={})=>{
+    /* Which rule produced a settled verdict: the nonce binding when the caller supplied
+     * authorizationNonce (and it matched), otherwise exact-amount matching alone. */
+    const boundBy=verdict==="settled"?(exp.authorizationNonce?"authorization":"amount-only"):null;
     const result={
       network:exp.network,transaction:hash,facilitatorClaimedSuccess,readOnly:true,stored:false,
       verdict,reason,...extra,
+      ...(boundBy?{boundBy}:{}),
       facilitatorClaimContradicted:facilitatorClaimedSuccess===true&&verdict==="rejected"
     };
     emitLog(options.log,{
@@ -407,6 +413,7 @@ export async function verifySettlement(input,options={}){
       network:exp.network,
       transaction:hash,
       verdict:result.verdict,
+      boundBy,
       facilitatorClaimedSuccess,
       facilitatorClaimContradicted:result.facilitatorClaimContradicted,
       elapsedMs:Date.now()-startedAt,

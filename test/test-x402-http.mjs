@@ -111,6 +111,7 @@ test("verifyX402Http returns settled evidence and response metadata", async () =
   assert.equal(result.readOnly, true);
   assert.equal(result.stored, false);
   assert.equal(result.verdict, "settled");
+  assert.equal(result.boundBy, "amount-only");
   assert.equal(result.network, NET);
   assert.equal(result.transaction, HASH);
   assert.equal(result.evidence.to, PAY_TO);

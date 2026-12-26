@@ -47,6 +47,7 @@ test("handler returns settled evidence as text and structured content", async ()
   assert.equal(r.isError, undefined);
   assert.equal(r.structuredContent.ok, true);
   assert.equal(r.structuredContent.verdict, "settled");
+  assert.equal(r.structuredContent.boundBy, "amount-only");
   assert.equal(r.structuredContent.readOnly, true);
   assert.deepEqual(JSON.parse(r.content[0].text), r.structuredContent);
   assert.equal(logs.length, 1);

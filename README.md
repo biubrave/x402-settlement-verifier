@@ -39,11 +39,13 @@ const result = await verifySettlement({
 
 | verdict | meaning |
 |---|---|
-| `settled` | finalized Circle USDC transfer to `payTo` for exactly `amount`, agreed by two independent providers; `evidence` holds block, hash, from, to, amount |
+| `settled` | finalized Circle USDC transfer to `payTo` for exactly `amount`, agreed by two independent providers; `evidence` holds block, hash, from, to, amount; `boundBy` tells which rule produced it |
 | `pending` | not mined yet, or mined but not L1-finalized (about 13 minutes on Base) |
 | `rejected` | reverted, wrong token, wrong recipient or payer, amount not exactly the expected value, missing matching `AuthorizationUsed` event when `authorizationNonce` is supplied, outside the time window, or the payment response contradicts the expectation |
 | `contradictory` | two or more providers completed successfully but disagreed on verdict or transfer data; `observations` lists each completed provider and its verdict; hold and retry later |
 | `unavailable` | fewer than two providers returned a usable result, or a node was on the wrong chain; try again |
+
+A `settled` result carries `boundBy` so the rule that produced the verdict is legible in the record: `"authorization"` when `authorizationNonce` was supplied and the matching `AuthorizationUsed(authorizer, nonce)` event was found (amount exact **and** the authorization is the one the caller named), or `"amount-only"` when no nonce was supplied (amount exact, but two identical-amount transfers to the same `payTo` cannot be told apart). `boundBy` is absent on other verdicts. It is also written on every `x402_verify` log line (`null` when not settled).
 
 `facilitatorClaimContradicted` is `true` when the payment response said `success: true` but the verdict is `rejected`. Every result carries `readOnly: true` and `stored: false`.
 
@@ -86,7 +88,7 @@ const result = await verifySettlement({
 Each completed check writes one JSON line to `console.log`:
 
 ```json
-{"event":"x402_verify","at":"…","transport":"http|mcp|library","network":"eip155:84532","transaction":"0x…","verdict":"settled","facilitatorClaimedSuccess":null,"facilitatorClaimContradicted":false,"elapsedMs":1234,"attempts":3,"quorum":["https://…","https://…"],"providers":[{"host":"sepolia.base.org","attempts":1,"outcome":"ok","verdict":"settled","elapsedMs":812,"error":null}]}
+{"event":"x402_verify","at":"…","transport":"http|mcp|library","network":"eip155:84532","transaction":"0x…","verdict":"settled","boundBy":"amount-only","facilitatorClaimedSuccess":null,"facilitatorClaimContradicted":false,"elapsedMs":1234,"attempts":3,"quorum":["https://…","https://…"],"providers":[{"host":"sepolia.base.org","attempts":1,"outcome":"ok","verdict":"settled","elapsedMs":812,"error":null}]}
 ```
 
 The line never contains request bodies, the `paymentResponse` header, payer addresses or any caller-supplied field other than the transaction hash.
@@ -120,7 +122,7 @@ No dependencies. Node 20+.
 npm test
 ```
 
-The tests use mock fetchers (no network) and cover the quorum, failover, retry, time budget, wrong-chain disqualification, `contradictory` with per-provider observations, exact-amount matching, optional `authorizationNonce` binding, pool validation, the structured log line and the HTTP/MCP adapters.
+The tests use mock fetchers (no network) and cover the quorum, failover, retry, time budget, wrong-chain disqualification, `contradictory` with per-provider observations, exact-amount matching, optional `authorizationNonce` binding, `boundBy` on settled results and log lines, pool validation, the structured log line and the HTTP/MCP adapters.
 
 ## Limits worth knowing
 
