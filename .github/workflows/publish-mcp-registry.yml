@@ -1,0 +1,27 @@
+name: Publish BIU to Official MCP Registry
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install official mcp-publisher v1.8.43
+        run: |
+          curl -sSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.43/mcp-publisher_linux_amd64.tar.gz -o /tmp/mcp-publisher.tar.gz
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp
+          chmod +x /tmp/mcp-publisher
+          /tmp/mcp-publisher --version
+      - name: Validate server.json
+        run: /tmp/mcp-publisher validate server.json
+      - name: Authenticate via GitHub OIDC and publish to Official MCP Registry
+        run: |
+          /tmp/mcp-publisher login github-oidc
+          /tmp/mcp-publisher publish --skip-existing server.json
+      - name: Verify live registry listing
+        run: |
+          curl -fsS "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.biubrave/biu" | head -c 1000
+          echo ""

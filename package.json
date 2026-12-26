@@ -9,6 +9,6 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/test-x402-settlement.mjs test/test-x402-http.mjs test/test-x402-mcp-tool.mjs"
+    "test": "node --test test/test-x402-settlement.mjs test/test-x402-http.mjs test/test-x402-mcp-tool.mjs test/test-conformance-fixtures.mjs"
   }
 }

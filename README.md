@@ -13,7 +13,10 @@ Staging, read-only, no SLA, not audited. Not a production or mainnet payment com
 - Base (`eip155:8453`) and Base Sepolia (`eip155:84532`), Circle native USDC.
 - `exact`-scheme single transfers only (EIP-3009 `transferWithAuthorization` produces exactly one `Transfer` log). It does not cover `upto`, `batch-settlement`, `clearing`, `auth-capture`, non-EVM networks or look-alike tokens, and it keeps no nonce or replay registry. When you pass the optional `authorizationNonce` from the payment payload, it also requires the matching Circle USDC `AuthorizationUsed(authorizer, nonce)` event in the same transaction.
 - `settled` requires the transaction to be at or below the `finalized` block, about 13 minutes after inclusion on Base. It is for asynchronous confirmation, reconciliation and post-incident evidence, **not** a synchronous release gate.
-- A public staging endpoint is available: `POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement` (free, rate-limited, server-to-server). It is a demo service without SLA; you can also run the code yourself with your own RPC access.
+- A public read-only endpoint is available at `POST https://api.444.loc.cc/v1/x402/verify` (legacy alias: `POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement`; free, rate-limited, server-to-server, no SLA).
+- Paid Base Mainnet x402 endpoint (`$0.001` Base Circle USDC, HTTP `503` without settling if RPC quorum is unavailable, indexed in x402 Bazaar): `POST https://pay.444.loc.cc/v1/verify` (discovery: `GET https://pay.444.loc.cc/.well-known/x402`).
+- On-chain ERC-8004 identity (Base Mainnet): **BIU** (`agentId: 1242407`, `eip155:8453:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`, metadata: `https://api.444.loc.cc/.well-known/agent-registration.json`, [8004scan](https://8004scan.io/agents/base/1242407)).
+- Replayable conformance fixtures (both `settled[boundBy=authorization]` and `settled[boundBy=amount-only]` branches): [`fixtures/conformance-v0.1.0.json`](fixtures/conformance-v0.1.0.json). You can also run the code locally with your own RPC URLs.
 
 ## Usage
 
@@ -81,7 +84,7 @@ A `settled` result carries `boundBy` so the rule that produced the verdict is le
 
 ## MCP tool
 
-`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `authorizationNonce`, `transaction`, `paymentResponse`). The staging endpoint serves it at `POST https://biu-agent-api-staging.yfsign88.workers.dev/mcp` (Streamable HTTP, stateless JSON responses).
+`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `authorizationNonce`, `transaction`, `paymentResponse`). The public endpoint serves it at `POST https://api.444.loc.cc/mcp` (Streamable HTTP, stateless JSON responses; Official MCP Registry ID: `io.github.biubrave/biu`).
 
 ## Structured logs
 
