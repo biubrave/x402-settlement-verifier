@@ -18,7 +18,11 @@ Staging, read-only, no SLA, not audited. Not a production or mainnet payment com
 - On-chain ERC-8004 identity (Base Mainnet): **BIU** (`agentId: 1242407`, `eip155:8453:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`, metadata: `https://api.444.loc.cc/.well-known/agent-registration.json`, [8004scan](https://8004scan.io/agents/base/1242407)).
 - Replayable conformance fixtures (both `settled[boundBy=authorization]` and `settled[boundBy=amount-only]` branches): [`fixtures/conformance-v0.1.0.json`](fixtures/conformance-v0.1.0.json). You can also run the code locally with your own RPC URLs.
 
-### PayStage receipt evidence (repository example)
+### PayStage receipt evidence (BIU-maintained reference example)
+
+**Maintainer and source:** BIU maintains and versions this reference in [`biubrave/x402-settlement-verifier`](https://github.com/biubrave/x402-settlement-verifier). [Report adapter issues to BIU](https://github.com/biubrave/x402-settlement-verifier/issues). Pin a Git commit when adopting the example. It is independent of PayStage's signed-receipt package, not a requirement or an official PayStage integration.
+
+**Call BIU directly (optional):** Use the [free, no-wallet HTTP example](#try-it-read-only-no-payment) at `POST https://api.444.loc.cc/v1/x402/verify`, or use `verify_x402_settlement` over Streamable HTTP at `https://api.444.loc.cc/mcp`. Both entry points are read-only. Keep the original expected payment terms on your side; invoice, order, and delivery decisions remain with your application.
 
 [This optional adapter](examples/paystage-receipt-evidence.mjs) returns an **unsigned, separate** observation following [PayStage's receipt-evidence specification](https://github.com/base-buzz/paystage/blob/2f0b88bcf6a9525b11af2d1481a3cb4704246f1b/docs/specs/receipt-evidence-v1.md). It does not mutate the signed receipt or invoice, retry payment, or prove order binding or delivery. A missing transaction reference makes no API call; without an observed log index there is no evidence key. The sample is not part of the npm exports.
 
