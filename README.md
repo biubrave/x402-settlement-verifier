@@ -100,22 +100,64 @@ The line never contains request bodies, the `paymentResponse` header, payer addr
 
 ```bash
 # Base Sepolia: a real finalized USDC transfer (expect "verdict":"settled")
-curl -sS -X POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement \
+curl -sS -X POST https://api.444.loc.cc/v1/x402/verify \
   -H 'content-type: application/json' \
   -d '{"network":"eip155:84532","payTo":"0x000000000000000000000000000000000000dEaD","amount":"1000","payer":"0x5c2ff2126359b7acdd73b49b744508d4672875af","transaction":"0x6bfdb4197b545999a38e90e02370c69d85d351f2e6fb558a0cc9a4e3c7336eec"}'
 
 # Base mainnet: any public finalized USDC transfer (third-party, not an x402 payment)
-curl -sS -X POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement \
+curl -sS -X POST https://api.444.loc.cc/v1/x402/verify \
   -H 'content-type: application/json' \
   -d '{"network":"eip155:8453","payTo":"0x8b29dabd6fbb5a09dacbc7978eaed66a8540721d","amount":"20000","transaction":"0xfaee835594fd2ae738013eaae42295147ba0c1941e2ff6b78b9e987d8c27c8f7"}'
 
 # Negative check: same transaction, expected amount one unit higher (expect "verdict":"rejected")
-curl -sS -X POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement \
+curl -sS -X POST https://api.444.loc.cc/v1/x402/verify \
   -H 'content-type: application/json' \
   -d '{"network":"eip155:8453","payTo":"0x8b29dabd6fbb5a09dacbc7978eaed66a8540721d","amount":"20001","transaction":"0xfaee835594fd2ae738013eaae42295147ba0c1941e2ff6b78b9e987d8c27c8f7"}'
 ```
 
-The staging endpoint is server-to-server only: POST, no browser `Origin` header, no query string, 4 KB body limit, 5 requests/60 s per IP and 30 requests/60 s per Cloudflare edge location.
+Run from a terminal or your server: POST without a query string or browser `Origin` header. HTTP 200 means the check ran; inspect the top-level `verdict`. `settled` confirms a transfer, not invoice binding or service delivery. HTTP 429 or 503 is not proof of failed payment. Limits: 4 KB body, 5 requests/60 s per IP and 30 requests/60 s per Cloudflare edge location.
+
+### Node.js: reproduce a positive and a negative (no wallet)
+
+Node 20+, no dependencies or installation:
+
+```bash
+node examples/free-api-replay.mjs
+```
+
+[`examples/free-api-replay.mjs`](examples/free-api-replay.mjs) is standalone: save that file and run it from any directory. It makes exactly two serial POST requests to the **free** endpoint, using the existing public Base Sepolia fixture with its authorization nonce. Only the second request's expected amount changes (`1000` → `1001` atomic USDC). Expected output fields, not fabricated live responses:
+
+```text
+case=exact-amount     httpStatus=200 status=checked verdict=settled  boundBy=authorization matched=true
+case=amount-plus-one httpStatus=200 status=checked verdict=rejected                        matched=true
+```
+
+Actual output is newline-delimited JSON containing the request, check time, HTTP status, Cloudflare Ray if present, and full verifier response. Exit code 0 means both expected outcomes matched; any other outcome exits 1. A 20-second timeout, redirects, malformed response or HTTP error stops the replay without a retry or payment. `pending`, `unavailable` and `contradictory` remain inconclusive. This is our historical fixture, not an external customer transaction, order association or delivery proof.
+
+To reuse just the HTTP call with an **already-known** transaction:
+
+```js
+import { verifyViaFreeApi } from "./examples/free-api-replay.mjs";
+
+// Obtain these terms from your original quote, not by copying the observed transfer.
+const observation = await verifyViaFreeApi({
+  network: "eip155:8453",
+  transaction: existingTransactionHash,
+  payTo: originalQuote.payTo,
+  amount: originalQuote.amountAtomic, // exact integer string; Circle native USDC only
+  payer: knownPayer,
+  // authorizationNonce: originalAuthorizationNonce, // only if actually known
+});
+if (observation.status !== "checked") {
+  // Preserve an unresolved check. Respect Retry-After for later manual checks.
+} else if (observation.result.verdict === "settled") {
+  // Record a chain observation; retain order association and delivery separately.
+} else {
+  // Preserve the actual verdict. Do NOT automatically repay, resubmit or fulfill.
+}
+```
+
+The client does not discover a missing transaction hash, correlate invoices, deduplicate fulfillment or authorize retries. An `amount-only` result does not become an authorization-bound result merely because a quote ID is retained elsewhere. Finalized checks are asynchronous (~13 minutes on Base), not a synchronous release gate. Public RPC history and rate limits may prevent a live replay; the existing conformance-fixture tests remain offline, distinct from a live API call.
 
 ## Tests
 
