@@ -1,10 +1,40 @@
 {
   "name": "x402-settlement-verifier",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.1.1",
   "type": "module",
   "description": "Read-only check that an x402 payment really settled as a finalized Circle USDC transfer on Base or Base Sepolia.",
   "license": "MIT",
+  "keywords": [
+    "x402",
+    "usdc",
+    "base",
+    "settlement",
+    "verifier",
+    "eip-3009",
+    "mcp",
+    "ai-agents"
+  ],
+  "homepage": "https://github.com/biubrave/x402-settlement-verifier#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/biubrave/x402-settlement-verifier.git"
+  },
+  "bugs": {
+    "url": "https://github.com/biubrave/x402-settlement-verifier/issues"
+  },
+  "exports": {
+    ".": "./src/x402-settlement.mjs",
+    "./http": "./src/x402-http.mjs",
+    "./mcp": "./src/x402-mcp-tool.mjs",
+    "./replay": "./examples/free-api-replay.mjs"
+  },
+  "files": [
+    "src/",
+    "examples/free-api-replay.mjs",
+    "fixtures/conformance-v0.1.0.json",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=20"
   },
