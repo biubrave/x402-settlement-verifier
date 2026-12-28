@@ -1,6 +1,6 @@
 # x402 settlement verifier
 
-Independent, read-only check that an x402 payment really settled on chain, instead of trusting the facilitator's `success: true`.
+Independent, read-only check that an x402 payment really settled on chain, instead of trusting the facilitator's `success: true`. [Official BIU website](https://usebiu.com/).
 
 An x402 facilitator tells the seller "verified" or "settled"; a merchant that releases the paid resource on that word alone can hand out service before any money moved. Research on 15 major x402 facilitators reported rule violations at all of them, and over 93% of observed merchant servers were bound to a single facilitator (Wang et al., "When HTTP 402 Meets the Blockchain", arXiv:2607.19545, USENIX Security 2026).
 
@@ -13,9 +13,9 @@ Staging, read-only, no SLA, not audited. Not a production or mainnet payment com
 - Base (`eip155:8453`) and Base Sepolia (`eip155:84532`), Circle native USDC.
 - `exact`-scheme single transfers only (EIP-3009 `transferWithAuthorization` produces exactly one `Transfer` log). It does not cover `upto`, `batch-settlement`, `clearing`, `auth-capture`, non-EVM networks or look-alike tokens, and it keeps no nonce or replay registry. When you pass the optional `authorizationNonce` from the payment payload, it also requires the matching Circle USDC `AuthorizationUsed(authorizer, nonce)` event in the same transaction.
 - `settled` requires the transaction to be at or below the `finalized` block, about 13 minutes after inclusion on Base. It is for asynchronous confirmation, reconciliation and post-incident evidence, **not** a synchronous release gate.
-- A public read-only endpoint is available at `POST https://api.444.loc.cc/v1/x402/verify` (legacy alias: `POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement`; free, rate-limited, server-to-server, no SLA).
-- Paid Base Mainnet x402 endpoint (`$0.001` Base Circle USDC, HTTP `503` without settling if RPC quorum is unavailable, indexed in x402 Bazaar): `POST https://pay.444.loc.cc/v1/verify` (discovery: `GET https://pay.444.loc.cc/.well-known/x402`).
-- On-chain ERC-8004 identity (Base Mainnet): **BIU** (`agentId: 1242407`, `eip155:8453:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`, metadata: `https://api.444.loc.cc/.well-known/agent-registration.json`, [8004scan](https://8004scan.io/agents/base/1242407)).
+- A public read-only endpoint is available at `POST https://api.usebiu.com/v1/x402/verify` (free, rate-limited, server-to-server, no SLA). Legacy aliases remain available at `POST https://api.444.loc.cc/v1/x402/verify` and `POST https://biu-agent-api-staging.yfsign88.workers.dev/v1/agent/verify-x402-settlement`.
+- Paid Base Mainnet x402 endpoint (`$0.001` Base Circle USDC, HTTP `503` without settling if RPC quorum is unavailable): `POST https://pay.usebiu.com/v1/verify` (discovery: `GET https://pay.usebiu.com/.well-known/x402`). The x402 Bazaar listing still points to the compatible legacy endpoint `POST https://pay.444.loc.cc/v1/verify`.
+- On-chain ERC-8004 identity (Base Mainnet): **BIU** (`agentId: 1242407`, `eip155:8453:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`, [8004scan](https://8004scan.io/agents/base/1242407)). The on-chain token URI still points to `https://api.444.loc.cc/.well-known/agent-registration.json`; the [canonical direct metadata endpoint](https://api.usebiu.com/.well-known/agent-registration.json) is also available.
 - Replayable conformance fixtures (both `settled[boundBy=authorization]` and `settled[boundBy=amount-only]` branches): [`fixtures/conformance-v0.1.0.json`](fixtures/conformance-v0.1.0.json). You can also run the code locally with your own RPC URLs.
 
 ## Usage
@@ -84,7 +84,7 @@ A `settled` result carries `boundBy` so the rule that produced the verdict is le
 
 ## MCP tool
 
-`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `authorizationNonce`, `transaction`, `paymentResponse`). The public endpoint serves it at `POST https://api.444.loc.cc/mcp` (Streamable HTTP, stateless JSON responses; Official MCP Registry ID: `io.github.biubrave/biu`).
+`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `authorizationNonce`, `transaction`, `paymentResponse`). The canonical public endpoint serves it at `POST https://api.usebiu.com/mcp` (Streamable HTTP, stateless JSON responses). The [official MCP Registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.biubrave%2Fbiu/versions/latest) (`io.github.biubrave/biu`) still uses `https://api.444.loc.cc/mcp`, which remains compatible.
 
 ## Structured logs
 
@@ -100,17 +100,17 @@ The line never contains request bodies, the `paymentResponse` header, payer addr
 
 ```bash
 # Base Sepolia: a real finalized USDC transfer (expect "verdict":"settled")
-curl -sS -X POST https://api.444.loc.cc/v1/x402/verify \
+curl -sS -X POST https://api.usebiu.com/v1/x402/verify \
   -H 'content-type: application/json' \
   -d '{"network":"eip155:84532","payTo":"0x000000000000000000000000000000000000dEaD","amount":"1000","payer":"0x5c2ff2126359b7acdd73b49b744508d4672875af","transaction":"0x6bfdb4197b545999a38e90e02370c69d85d351f2e6fb558a0cc9a4e3c7336eec"}'
 
 # Base mainnet: any public finalized USDC transfer (third-party, not an x402 payment)
-curl -sS -X POST https://api.444.loc.cc/v1/x402/verify \
+curl -sS -X POST https://api.usebiu.com/v1/x402/verify \
   -H 'content-type: application/json' \
   -d '{"network":"eip155:8453","payTo":"0x8b29dabd6fbb5a09dacbc7978eaed66a8540721d","amount":"20000","transaction":"0xfaee835594fd2ae738013eaae42295147ba0c1941e2ff6b78b9e987d8c27c8f7"}'
 
 # Negative check: same transaction, expected amount one unit higher (expect "verdict":"rejected")
-curl -sS -X POST https://api.444.loc.cc/v1/x402/verify \
+curl -sS -X POST https://api.usebiu.com/v1/x402/verify \
   -H 'content-type: application/json' \
   -d '{"network":"eip155:8453","payTo":"0x8b29dabd6fbb5a09dacbc7978eaed66a8540721d","amount":"20001","transaction":"0xfaee835594fd2ae738013eaae42295147ba0c1941e2ff6b78b9e987d8c27c8f7"}'
 ```
