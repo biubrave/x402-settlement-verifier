@@ -16,6 +16,8 @@ node --test test/paystage-receipt-evidence.test.mjs
 
 The tests inject a verifier instead of calling the live service. The published fixture has no transaction hash: it must remain pending with no verifier call and no evidence key. A separate Base Sepolia historical control checks transfer evidence; it does not represent the same checkout. The pinned suite expects 19 passing cases.
 
+An independent clean checkout on 2026-12-28 ran the command above on Node.js `v24.24.0` at the pinned SHA: exit `0`, 19 passed, 0 failed, 0 skipped, 0 cancelled. This verified the offline fixtures only; no live verifier was called. The PR's default `npm test` workflow does not run this separate adapter suite.
+
 ## Map the original terms and the historical reference
 
 Use an existing transaction reference and independently retained payment terms for a sample you are allowed to use. Do not derive the expected amount or recipient from the transfer you are trying to verify. Use the chain's native USDC contract address for `asset`, the CAIP-2 string `eip155:8453` (Base) or `eip155:84532` (Base Sepolia), and a positive integer string in USDC atomic units for `amountAtomic`. Leave the reference absent if none is known. If your sources disagree on the reference, resolve that discrepancy before calling the adapter; this wrapper receives only one candidate reference.
