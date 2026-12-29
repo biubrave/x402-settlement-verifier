@@ -32,11 +32,12 @@ const DEFAULT_TTL_MS = 86400000;
 export function createMemoryReplayStore({
   maxEntries = DEFAULT_MAX_ENTRIES,
   ttlMs = DEFAULT_TTL_MS,
+  clock,
 } = {}) {
   const map = new Map();
   const limit = Number.isSafeInteger(maxEntries) && maxEntries > 0 ? maxEntries : DEFAULT_MAX_ENTRIES;
   const ttl = Number.isSafeInteger(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_TTL_MS;
-  const now = () => Date.now();
+  const now = typeof clock === "function" ? clock : () => Date.now();
 
   function prune(nowTs = now()) {
     for (const [key, entry] of map) {

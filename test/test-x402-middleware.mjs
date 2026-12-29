@@ -129,14 +129,17 @@ test("memory replay store: bounded eviction drops oldest entries beyond maxEntri
 });
 
 test("memory replay store: TTL expiry frees the key once expired", () => {
-  const store = createMemoryReplayStore({ ttlMs: 1 });
+  // Injected clock: deterministic, no dependence on how fast the runner is.
+  let t = 1000;
+  const store = createMemoryReplayStore({ ttlMs: 5, clock: () => t });
   store.claim("k");
   assert.equal(store.has("k"), true);
-  return new Promise(resolve => setTimeout(() => {
-    assert.equal(store.has("k"), false);
-    assert.equal(store.claim("k").claimed, true);
-    resolve();
-  }, 10));
+  t += 4;
+  assert.equal(store.has("k"), true);
+  assert.equal(store.claim("k").claimed, false);
+  t += 1;
+  assert.equal(store.has("k"), false);
+  assert.equal(store.claim("k").claimed, true);
 });
 
 /* ---------- core seller guard ---------- */
