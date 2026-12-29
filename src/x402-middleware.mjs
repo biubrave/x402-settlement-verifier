@@ -1,0 +1,420 @@
+/* x402 seller-side replay / idempotency guard and framework middleware.
+ * Zero dependencies, pure ESM, works in Node >= 20 and Cloudflare Workers.
+ *
+ * Solves the #1 seller-side x402 pain point: concurrent /settle race conditions and
+ * replayed transaction hashes / EIP-3009 authorization nonces being settled twice.
+ * A canonical replay key is claimed atomically right after a `settled` verdict, so a
+ * duplicate or concurrent re-submission gets verdict "replayed" (HTTP 409) instead of
+ * re-releasing the paid resource. pending / unavailable / contradictory / rejected
+ * proofs are never marked consumed.
+ *
+ * Read-only verification: the guard holds no keys and moves no funds. It verifies a
+ * settlement either with the bundled two-node verifier (Base / Base Sepolia) or the
+ * hosted read-only endpoint, then enforces idempotency in the replay store. */
+
+import { verifySettlement } from "./x402-settlement.mjs";
+
+export const HOSTED_VERIFY_URL = "https://api.usebiu.com/v1/x402/verify";
+
+const VERDICTS = new Set(["settled", "pending", "rejected", "contradictory", "unavailable"]);
+const DEFAULT_MAX_ENTRIES = 10000;
+const DEFAULT_TTL_MS = 86400000;
+
+/* ---------- replay store ---------- */
+
+/* Bounded, TTL'd in-memory store of claimed replay keys.
+ * `claim(key, metadata)` is atomic (single-threaded JS): it returns
+ *   { claimed: true }                 the first time a key is seen,
+ *   { claimed: false, existing }      on any later (or concurrent) same-key claim.
+ * `release(key)` forgets a key so a later claim can win (used when a claim did not
+ * actually settle). `has(key)` is a cheap read. `prune()` drops expired and
+ * over-limit entries. Nothing is persisted across process restarts. */
+export function createMemoryReplayStore({
+  maxEntries = DEFAULT_MAX_ENTRIES,
+  ttlMs = DEFAULT_TTL_MS,
+} = {}) {
+  const map = new Map();
+  const limit = Number.isSafeInteger(maxEntries) && maxEntries > 0 ? maxEntries : DEFAULT_MAX_ENTRIES;
+  const ttl = Number.isSafeInteger(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_TTL_MS;
+  const now = () => Date.now();
+
+  function prune(nowTs = now()) {
+    for (const [key, entry] of map) {
+      if (entry.expiresAt <= nowTs) map.delete(key);
+    }
+    while (map.size > limit) map.delete(map.keys().next().value);
+  }
+
+  function claim(key, metadata) {
+    if (typeof key !== "string" || key.length === 0) {
+      throw new Error("Replay claim requires a non-empty string key.");
+    }
+    const ts = now();
+    const existing = map.get(key);
+    if (existing && existing.expiresAt > ts) {
+      return { claimed: false, existing: { ...existing.metadata } };
+    }
+    const entry = { expiresAt: ts + ttl, metadata: metadata == null ? {} : metadata };
+    // Re-insert so insertion order reflects claim order for bounded eviction.
+    map.delete(key);
+    map.set(key, entry);
+    prune(ts);
+    return { claimed: true };
+  }
+
+  function release(key) {
+    map.delete(key);
+  }
+
+  function has(key) {
+    const existing = map.get(key);
+    return !!existing && existing.expiresAt > now();
+  }
+
+  return { claim, release, has, prune, size: () => map.size };
+}
+
+/* ---------- proof extraction ---------- */
+
+function headerGet(headers) {
+  if (!headers) return () => null;
+  if (typeof headers.get === "function") return name => headers.get(name);
+  return name => {
+    const lowerName = name.toLowerCase();
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() === lowerName) return v;
+    }
+    return null;
+  };
+}
+
+/* Decode a base64 PAYMENT-RESPONSE / X-PAYMENT-RESPONSE header into the raw string and,
+ * when it is valid JSON, its parsed fields. Returns null when absent/undecodable. */
+export function decodePaymentResponseProof(raw) {
+  if (typeof raw !== "string" || !raw.trim() || raw.length > 8192) return null;
+  try {
+    const bin = atob(raw.trim());
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(
+      Uint8Array.from(bin, c => c.charCodeAt(0))
+    );
+    const parsed = JSON.parse(text);
+    return {
+      paymentResponse: raw.trim(),
+      transaction: typeof parsed?.transaction === "string" ? parsed.transaction : null,
+      network: typeof parsed?.network === "string" ? parsed.network : null,
+      payer: typeof parsed?.payer === "string" ? parsed.payer : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/* Default proof extractor for a Web Request or Express-style request: read the
+ * PAYMENT-RESPONSE / X-PAYMENT-RESPONSE header. Returns a proof object or null. */
+export function getProofFromRequest(req) {
+  const get = headerGet(req?.headers);
+  const raw = get("PAYMENT-RESPONSE") ?? get("X-PAYMENT-RESPONSE")
+    ?? get("payment-response") ?? get("x-payment-response");
+  return decodePaymentResponseProof(raw);
+}
+
+/* ---------- verifier adapters ---------- */
+
+/* Bundled local two-node verifier (Base / Base Sepolia). `verify` has the shape
+ * verify(input) -> { verdict, boundBy, evidence, reason } and may be replaced by tests. */
+export function createLocalX402Verifier(options = {}) {
+  return async function verify(input) {
+    return verifySettlement(input, options);
+  };
+}
+
+/* Hosted read-only endpoint verifier. POSTs the flat request body, maps the envlope
+ * defensively: non-200, invalid JSON or schema mismatch is `unavailable`, never rejected. */
+export function createHostedX402Verifier({
+  url = HOSTED_VERIFY_URL,
+  fetcher = (...args) => globalThis.fetch(...args),
+  timeoutMs = 20000,
+} = {}) {
+  return async function verify(input) {
+    const expected = input?.expected || {};
+    const body = { network: expected.network, payTo: expected.payTo, amount: expected.amount };
+    if (expected.payer) body.payer = expected.payer;
+    if (expected.authorizationNonce) body.authorizationNonce = expected.authorizationNonce;
+    if (input?.transaction) body.transaction = input.transaction;
+    if (input?.paymentResponse) body.paymentResponse = input.paymentResponse;
+    let res;
+    try {
+      const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined;
+      res = await fetcher(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(body),
+        redirect: "error",
+        credentials: "omit",
+        signal,
+      });
+    } catch (error) {
+      return { verdict: "unavailable", reason: `Hosted verifier unreachable: ${error?.message || error}` };
+    }
+    if (!res || !res.ok) {
+      return { verdict: "unavailable", reason: `Hosted verifier HTTP ${res?.status ?? "error"}; check not completed.` };
+    }
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      return { verdict: "unavailable", reason: "Hosted verifier returned invalid JSON." };
+    }
+    if (!data || data.ok !== true || data.schema !== "biu-x402-settlement/v1" || !VERDICTS.has(data.verdict)) {
+      return { verdict: "unavailable", reason: "Hosted verifier returned an unexpected envelope." };
+    }
+    return data;
+  };
+}
+
+const defaultVerifier = options => (options.mode === "hosted"
+  ? createHostedX402Verifier({ fetcher: options.fetcher, url: options.hostedUrl || HOSTED_VERIFY_URL, timeoutMs: options.timeoutMs })
+  : createLocalX402Verifier({ fetcher: options.fetcher, log: options.log }));
+
+/* ---------- canonical replay key ---------- */
+
+/* Build the canonical replay key for a settled proof:
+ *   authorization:<network>:<payer>:<nonce>  when bound by an EIP-3009 authorization nonce,
+ *   tx:<network>:<txHash>:<logIndex>         otherwise (transaction + log index).
+ * EVM hashes/addresses are lower-cased; Solana values keep their case.
+ * Returns null when the settled result lacks the fields needed for a stable key. */
+export function buildReplayKey({ network, boundBy, authorizationNonce, payer, transaction, logIndex }) {
+  const solana = typeof network === "string" && network.startsWith("solana:");
+  const norm = v => (solana ? v : typeof v === "string" ? v.toLowerCase() : v);
+  if (boundBy === "authorization" && authorizationNonce) {
+    if (!network) return null;
+    return `authorization:${network}:${payer ? norm(payer) : ""}:${norm(authorizationNonce)}`;
+  }
+  if (network && transaction && logIndex !== undefined && logIndex !== null) {
+    return `tx:${network}:${norm(transaction)}:${String(logIndex)}`;
+  }
+  return null;
+}
+
+/* ---------- core seller guard ---------- */
+
+function normalizeVerifyResult(raw) {
+  if (!raw || typeof raw !== "object") {
+    return { verdict: "unavailable", reason: "Verifier returned no result." };
+  }
+  const verdict = typeof raw.verdict === "string" ? raw.verdict : "";
+  if (!VERDICTS.has(verdict)) {
+    return { verdict: "unavailable", reason: `Unexpected verifier verdict: ${verdict || "(none)"}`, raw };
+  }
+  return {
+    verdict,
+    boundBy: raw.boundBy ?? null,
+    evidence: raw.evidence ?? null,
+    reason: raw.reason ?? null,
+    authorizationNonce: raw.authorizationNonce ?? null,
+  };
+}
+
+/* createX402SellerGuard({ verify, replayStore, network, payTo, amount, mode })
+ * Returns an async guard function `guard(proof)` where proof is
+ *   { paymentResponse?: string, transaction?: string, authorizationNonce?: string, payer?: string }
+ * and the result is { ok, httpStatus, verdict, evidence, key?, boundBy?, reason? }.
+ * - settled + first claim  -> ok:true,  httpStatus 200
+ * - settled + already seen -> ok:false, httpStatus 409, verdict "replayed"
+ * - rejected               -> ok:false, httpStatus 402, verdict "rejected"
+ * - pending / unavailable / contradictory -> ok:false, httpStatus 503
+ * Non-settled verdicts never consume a replay key, so a later retry may still settle.
+ * Never throws for chain or replay state. */
+export function createX402SellerGuard(options = {}) {
+  const o = options && typeof options === "object" ? options : {};
+  const expected = {
+    network: o.network,
+    payTo: o.payTo,
+    amount: o.amount,
+    ...(o.payer ? { payer: o.payer } : {}),
+  };
+  if (!expected.network || !expected.payTo || !expected.amount) {
+    throw new Error("createX402SellerGuard requires network, payTo and amount.");
+  }
+  const replayStore = o.replayStore || createMemoryReplayStore();
+  const verify = typeof o.verify === "function" ? o.verify : defaultVerifier(o);
+
+  const guard = async function guard(proofInput) {
+    const proof = proofInput && typeof proofInput === "object" ? proofInput : {};
+
+    const authorizationNonce = typeof proof.authorizationNonce === "string" && proof.authorizationNonce
+      ? proof.authorizationNonce
+      : (typeof o.authorizationNonce === "string" && o.authorizationNonce ? o.authorizationNonce : null);
+    const input = {
+      expected: { ...expected, ...(authorizationNonce ? { authorizationNonce } : {}) },
+      ...(proof.transaction ? { transaction: proof.transaction } : {}),
+      ...(proof.paymentResponse ? { paymentResponse: proof.paymentResponse } : {}),
+    };
+
+    let raw;
+    try {
+      raw = await verify(input);
+    } catch (error) {
+      return {
+        ok: false,
+        httpStatus: 503,
+        verdict: "unavailable",
+        evidence: null,
+        reason: `Verification failed: ${error?.message || "unknown"}`,
+      };
+    }
+    const result = normalizeVerifyResult(raw);
+
+    if (result.verdict !== "settled") {
+      const httpStatus = result.verdict === "rejected" ? 402
+        : result.verdict === "pending" || result.verdict === "unavailable" || result.verdict === "contradictory" ? 503
+        : 503;
+      return {
+        ok: false,
+        httpStatus,
+        verdict: result.verdict,
+        evidence: result.evidence,
+        reason: result.reason,
+      };
+    }
+
+    const evidence = result.evidence || {};
+    const payer = evidence.from ?? proof.payer ?? expected.payer ?? null;
+    const transaction = evidence.transaction ?? proof.transaction ?? null;
+    const logIndex = evidence.logIndex ?? null;
+    const boundBy = result.boundBy === "authorization" ? "authorization" : "tx";
+    const nonce = boundBy === "authorization"
+      ? (result.authorizationNonce || authorizationNonce)
+      : null;
+
+    const key = buildReplayKey({
+      network: expected.network,
+      boundBy,
+      authorizationNonce: nonce,
+      payer,
+      transaction,
+      logIndex,
+    });
+    if (!key) {
+      return {
+        ok: false,
+        httpStatus: 503,
+        verdict: "unavailable",
+        evidence,
+        reason: "Settled transfer lacks the fields needed to build a replay key.",
+      };
+    }
+
+    // Atomic claim: synchronous, immediately after the settled verdict (no await in between).
+    const claim = replayStore.claim(key, {
+      settledAt: new Date().toISOString(),
+      transaction,
+      network: expected.network,
+    });
+    if (!claim.claimed) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        verdict: "replayed",
+        evidence,
+        key,
+        boundBy,
+        reason: "This settlement was already claimed; refusing to release twice.",
+      };
+    }
+
+    return { ok: true, httpStatus: 200, verdict: "settled", evidence, key, boundBy };
+  };
+
+  // Expose the store handles for handlers that need to release a claim (e.g. a
+  // release-on-non-delivery after the guard settled) or introspect (has).
+  guard.release = key => replayStore.release(key);
+  guard.has = key => replayStore.has(key);
+  guard.settled = key => replayStore.has(key);
+  guard.store = replayStore;
+  return guard;
+}
+
+/* ---------- Express / Connect middleware ---------- */
+
+/* createExpressX402Guard({ verify, replayStore, network, payTo, amount, mode, getProof })
+ * Returns standard (req, res, next) middleware. On settled it attaches
+ * req.x402Evidence and calls next(); on rejection it writes a JSON body with the
+ * right status (402 rejected, 409 replayed, 503 pending/unavailable/contradictory)
+ * and does not call next(). */
+export function createExpressX402Guard(options = {}) {
+  const o = options && typeof options === "object" ? options : {};
+  const getProof = typeof o.getProof === "function" ? o.getProof : getProofFromRequest;
+  const guard = createX402SellerGuard(o);
+  return async function x402GuardMiddleware(req, res, next) {
+    let proof = null;
+    try {
+      proof = getProof(req) || null;
+    } catch {
+      proof = null;
+    }
+    const outcome = await guard(proof || {});
+    if (outcome.ok) {
+      req.x402Evidence = {
+        verdict: outcome.verdict,
+        evidence: outcome.evidence,
+        key: outcome.key,
+        boundBy: outcome.boundBy,
+      };
+      return next();
+    }
+    const payload = {
+      verdict: outcome.verdict,
+      ...(outcome.reason ? { reason: outcome.reason } : {}),
+      ...(outcome.evidence ? { evidence: outcome.evidence } : {}),
+    };
+    return res.status(outcome.httpStatus).json(payload);
+  };
+}
+
+/* ---------- Web Fetch wrapper (Hono, Workers, Next.js App Router, Deno, Bun) ---------- */
+
+/* createFetchX402Guard({ verify, replayStore, network, payTo, amount, mode, getProof })
+ * Returns a standard Web Fetch wrapper `(request, handler)`:
+ *   - settled (first claim) -> handler(request, { verdict, evidence, key, boundBy })
+ *   - rejected               -> 402 JSON Response
+ *   - replayed               -> 409 JSON Response
+ *   - pending/unavailable/contradictory -> 503 JSON Response
+ * The handler is never invoked unless the settlement verified and the key claimed. */
+export function createFetchX402Guard(options = {}) {
+  const o = options && typeof options === "object" ? options : {};
+  const getProof = typeof o.getProof === "function" ? o.getProof : getProofFromRequest;
+  const guard = createX402SellerGuard(o);
+  return async function fetchX402Guard(request, handler) {
+    let proof = null;
+    try {
+      proof = getProof(request) || null;
+    } catch {
+      proof = null;
+    }
+    const outcome = await guard(proof || {});
+    if (outcome.ok) {
+      if (typeof handler !== "function") {
+        return Response.json({
+          verdict: outcome.verdict,
+          evidence: outcome.evidence,
+          key: outcome.key,
+          boundBy: outcome.boundBy,
+        }, { status: 200 });
+      }
+      return handler(request, {
+        verdict: outcome.verdict,
+        evidence: outcome.evidence,
+        key: outcome.key,
+        boundBy: outcome.boundBy,
+      });
+    }
+    return Response.json({
+      verdict: outcome.verdict,
+      ...(outcome.reason ? { reason: outcome.reason } : {}),
+      ...(outcome.evidence ? { evidence: outcome.evidence } : {}),
+    }, { status: outcome.httpStatus });
+  };
+}
