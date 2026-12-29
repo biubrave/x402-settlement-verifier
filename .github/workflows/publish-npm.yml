@@ -1,0 +1,55 @@
+name: Publish x402-settlement-verifier to npm (OIDC Trusted Publishing)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run tests and npm pack --dry-run without publishing"
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Check npm version (>= 11.5.1 required for OIDC Trusted Publishing)
+        run: npm --version
+
+      - name: Run full test suite
+        run: |
+          npm test
+          node --test test/test-paystage-adapter.mjs
+
+      - name: Verify package tarball
+        run: npm pack --dry-run
+
+      - name: Check if version is already published on npm
+        id: check_version
+        run: |
+          PKG_NAME="$(node -p "require('./package.json').name")"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          echo "name=$PKG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$PKG_VER" >> "$GITHUB_OUTPUT"
+          if npm view "${PKG_NAME}@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "Version ${PKG_NAME}@${PKG_VER} is already published on npm; skipping publish."
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish to npm via OIDC Trusted Publishing with provenance
+        if: ${{ inputs.dry_run != true && steps.check_version.outputs.already_published != 'true' }}
+        run: npm publish --provenance --access public
