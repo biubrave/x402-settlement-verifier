@@ -141,3 +141,9 @@ python3 -m unittest discover -s python/tests -v
 # or under a 3.10+ interpreter:
 uv run --python 3.10 python -m unittest discover -s python/tests -v
 ```
+
+## Publishing to PyPI (Trusted Publishing, zero secrets)
+
+Releases are published by `.github/workflows/publish-pypi.yml` with PyPI OIDC Trusted Publishing — no `PYPI_API_TOKEN` or repository secret is stored.
+One-time PyPI setup (*Your projects → Publishing → Add a new pending publisher*): PyPI Project Name `biu-x402`, Owner `biubrave`, Repository `x402-settlement-verifier`, Workflow `publish-pypi.yml`, Environment left empty.
+Maintainers bump `version` in `python/pyproject.toml` (and `SDK_VERSION` in `python/biu_x402/client.py`), then run the workflow (default `dry_run: true` only tests/builds) or publish a GitHub release.

@@ -10,6 +10,11 @@ OpenAI Agents SDK, PydanticAI, …):
 * :func:`biu_verify_payment` - free read-only settlement verification,
   ``protocol="auto"`` -> unified multi-protocol ``POST /v1/verify``
 
+Share-safe receipt formatting: :func:`redact_evidence` and
+:func:`format_redacted_summary` (``biu-redacted-evidence/v1``) strip full
+transaction hashes, wallet addresses, base58 keys and exact timestamps before
+you paste a proof into a ticket, issue or chat.
+
 Plus the buyer-side local guard (:func:`inspect_x402_challenge`,
 :func:`validate_outbound_url`), the seller-side replay guard
 (:class:`X402SellerGuard`, :class:`MemoryReplayStore`) and a zero-dependency
@@ -48,6 +53,15 @@ from .middleware import (
     decode_payment_response_proof,
     get_proof_from_headers,
 )
+from .redact import (
+    REDACTED_OMITTED_FIELDS,
+    REDACTED_PRIVACY_NOTICE,
+    REDACTED_SCHEMA,
+    fingerprint,
+    format_redacted_summary,
+    redact_evidence,
+    scrub_redacted_text,
+)
 from .tools import create_agent_tools
 
 __version__ = "0.1.0"
@@ -76,4 +90,11 @@ __all__ = [
     "decode_payment_response_proof",
     "get_proof_from_headers",
     "create_agent_tools",
+    "REDACTED_SCHEMA",
+    "REDACTED_PRIVACY_NOTICE",
+    "REDACTED_OMITTED_FIELDS",
+    "scrub_redacted_text",
+    "fingerprint",
+    "redact_evidence",
+    "format_redacted_summary",
 ]

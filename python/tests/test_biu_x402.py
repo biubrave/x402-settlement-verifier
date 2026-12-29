@@ -39,6 +39,15 @@ from biu_x402.client import (  # noqa: E402
     BiuClientError,
     BiuMethodError,
 )
+from biu_x402 import (  # noqa: E402
+    REDACTED_OMITTED_FIELDS,
+    REDACTED_PRIVACY_NOTICE,
+    REDACTED_SCHEMA,
+    fingerprint,
+    format_redacted_summary,
+    redact_evidence,
+    scrub_redacted_text,
+)
 from biu_x402.middleware import (  # noqa: E402
     ASGIReplayGuardMiddleware,
     MemoryReplayStore,
@@ -821,6 +830,213 @@ class TestAgentTools(unittest.TestCase):
             tools["biu_prepay_check"]["handler"](
                 endpoint_url="https://seller.example.com/gate", method="HEAD")
         self.assertEqual(opener.calls, [])
+
+
+# ---------------------------------------------------------------------------
+# Share-safe redacted receipt helper (biu-redacted-evidence/v1)
+# ---------------------------------------------------------------------------
+
+import re  # noqa: E402
+
+_TX = "0x6bfdb4197b545999a38e90e02370c69d85d351f2e6fb558a0cc9a4e3c7336eec"
+_PAYER = "0x5c2ff2126359b7acdd73b49b744508d4672875af"
+_PAYTO = "0x000000000000000000000000000000000000dEaD"
+_BLOCKHASH = "0x908a847a45bc1a8e3ac3c39ab28f9d434fbda37c3a4a04fc4d9874047adf9c9b"
+_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bdA02913"
+_NONCE = "0x5407983eab22706a4724b8e9b1eae89225404a3fb2f39eb1b169aa2833502863"
+_ELL = "\u2026"
+# Public example keys/signatures (not secrets) standing in for Solana evidence.
+_SOL_PUBKEY = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+_SOL_PAYEE = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+_SOL_SIG = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"
+_SOL_NETWORK = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+_FULL_HEX64 = re.compile(r"0x[0-9a-fA-F]{64}")
+_FULL_HEX40 = re.compile(r"0x[0-9a-fA-F]{40}")
+_ISO_SECONDS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+
+_SETTLED = {
+    "ok": True,
+    "schema": "biu-x402-settlement/v1",
+    "checkedAt": "2026-12-26T12:34:56.789Z",
+    "fundsMoved": False,
+    "stored": False,
+    "readOnly": True,
+    "network": "eip155:84532",
+    "transaction": _TX,
+    "facilitatorClaimedSuccess": True,
+    "verdict": "settled",
+    "reason": "Finalized Circle USDC transfer matches the expected payment.",
+    "evidence": {
+        "transaction": _TX,
+        "blockNumber": "76304540",
+        "blockHash": _BLOCKHASH,
+        "blockTimestamp": "1798182776",  # 2026-12-25T04:32:56Z
+        "token": _USDC,
+        "from": _PAYER,
+        "to": _PAYTO,
+        "amount": "1000",
+        "logIndex": "37",
+        "finalizedHeight": "76305407",
+        "providers": ["https://mainnet.base.org", "https://base-rpc.publicnode.com"],
+    },
+    "boundBy": "authorization",
+    "facilitatorClaimContradicted": False,
+}
+
+
+class TestRedactEvidence(unittest.TestCase):
+    def assertNoSecrets(self, text, label):
+        self.assertIsNone(_FULL_HEX64.search(text), f"{label}: full 66-char hex hash leaked")
+        self.assertIsNone(_FULL_HEX40.search(text), f"{label}: full 42-char address leaked")
+        self.assertIsNone(_ISO_SECONDS.search(text), f"{label}: exact ISO seconds leaked")
+
+    def test_strips_full_hashes_and_keeps_verdict_fields(self):
+        before = json.dumps(_SETTLED, sort_keys=True)
+        r = redact_evidence(_SETTLED)
+        self.assertEqual(json.dumps(_SETTLED, sort_keys=True), before, "input mutated")
+        self.assertEqual(r["schema"], REDACTED_SCHEMA)
+        self.assertEqual(r["verdict"], "settled")
+        self.assertEqual(r["reason"], _SETTLED["reason"])
+        self.assertEqual(r["network"], "eip155:84532")
+        self.assertEqual(r["boundBy"], "authorization")
+        self.assertEqual(r["quorumProvidersCount"], 2)
+        self.assertEqual(r["transactionFingerprint"], "0x6bfdb419" + _ELL + "336eec")
+        self.assertEqual(r["payerFingerprint"], "0x5c2f" + _ELL + "75af")
+        self.assertEqual(r["payeeFingerprint"], "0x0000" + _ELL + "dead")
+        self.assertEqual(r["amount"], "1000")
+        self.assertEqual(r["blockNumber"], "76304540")
+        self.assertEqual(r["logIndex"], "37")
+        self.assertEqual(r["blockDate"], "2026-12-25")
+        self.assertIs(r["readOnly"], True)
+        self.assertIs(r["fundsMoved"], False)
+        self.assertEqual(r["privacyNotice"], REDACTED_PRIVACY_NOTICE)
+        self.assertEqual(r["omitted"], list(REDACTED_OMITTED_FIELDS))
+
+    def test_json_and_text_outputs_contain_zero_full_hashes_addresses_or_iso_seconds(self):
+        json_text = json.dumps(redact_evidence(_SETTLED))
+        text = format_redacted_summary(_SETTLED)
+        self.assertNoSecrets(json_text, "json")
+        self.assertNoSecrets(text, "text")
+        forbidden = [_TX, _PAYER, _PAYTO, _BLOCKHASH, _USDC, _NONCE, "mainnet.base.org",
+                     "publicnode", "2026-12-26T12:34:56", "2026-12-25T04:32:56",
+                     "1798182776", "76305407"]
+        for secret in forbidden:
+            self.assertNotIn(secret.lower(), json_text.lower())
+            self.assertNotIn(secret.lower(), text.lower())
+        self.assertTrue(text.startswith("BIU x402 — redacted settlement proof"))
+        self.assertIn("verdict: settled", text)
+        self.assertIn("transactionFingerprint: 0x6bfdb419" + _ELL + "336eec", text)
+        self.assertIn("blockDate: 2026-12-25", text)
+        self.assertIn("readOnly: true", text)
+        self.assertIn("fundsMoved: false", text)
+        self.assertIn("biu-redacted-evidence/v1", text)
+        self.assertIn(REDACTED_PRIVACY_NOTICE, text)
+
+    def test_redaction_is_idempotent(self):
+        r = redact_evidence(_SETTLED)
+        self.assertEqual(redact_evidence(json.loads(json.dumps(r))), r)
+
+    def test_other_verdicts_preserved_not_turned_into_failure(self):
+        for verdict in ("pending", "unavailable", "contradictory", "rejected"):
+            r = redact_evidence({"verdict": verdict, "reason": "try again",
+                                 "network": "eip155:8453", "transaction": _TX})
+            self.assertEqual(r["verdict"], verdict)
+            self.assertIsNone(r["boundBy"])
+            self.assertEqual(r["quorumProvidersCount"], 0)
+            self.assertEqual(r["transactionFingerprint"], "0x6bfdb419" + _ELL + "336eec")
+            self.assertIs(r["readOnly"], True)
+            self.assertIs(r["fundsMoved"], False)
+            self.assertNoSecrets(json.dumps(r), verdict)
+
+    def test_free_text_embeds_are_scrubbed(self):
+        r = redact_evidence({
+            "verdict": "rejected",
+            "reason": f"Transferred 999 units to {_PAYTO} for tx {_TX} from {_PAYER} at 2026-12-26T00:01:02Z",
+            "network": "eip155:84532",
+        })
+        text = json.dumps(r, ensure_ascii=False)
+        self.assertNoSecrets(text, "free-text")
+        self.assertIn("0x0000" + _ELL + "dead", text)
+        self.assertIn("0x6bfdb419" + _ELL + "336eec", text)
+        self.assertIn("0x5c2f" + _ELL + "75af", text)
+        self.assertIn("2026-12-26", text)
+
+    def test_solana_base58_truncated(self):
+        r = redact_evidence({
+            "verdict": "settled",
+            "reason": "Solana SPL transfer matched",
+            "network": _SOL_NETWORK,
+            "transaction": _SOL_SIG,
+            "evidence": {"from": _SOL_PUBKEY, "to": _SOL_PAYEE, "amount": "1000",
+                         "slot": "281234567", "blockTimestamp": "2026-12-26T03:04:05Z"},
+        })
+        self.assertEqual(r["network"], _SOL_NETWORK)
+        self.assertEqual(r["transactionFingerprint"], _SOL_SIG[:4] + _ELL + _SOL_SIG[-4:])
+        self.assertEqual(r["payerFingerprint"], _SOL_PUBKEY[:4] + _ELL + _SOL_PUBKEY[-4:])
+        self.assertEqual(r["payeeFingerprint"], _SOL_PAYEE[:4] + _ELL + _SOL_PAYEE[-4:])
+        self.assertEqual(r["blockNumber"], "281234567")
+        self.assertEqual(r["blockDate"], "2026-12-26")
+        out = json.dumps(r) + "\n" + format_redacted_summary({
+            "verdict": "settled", "network": _SOL_NETWORK, "transaction": _SOL_SIG,
+            "evidence": {"from": _SOL_PUBKEY},
+        })
+        for secret in (_SOL_PUBKEY, _SOL_PAYEE, _SOL_SIG):
+            self.assertNotIn(secret, out)
+        self.assertIsNone(_ISO_SECONDS.search(out))
+        residual = re.sub(r"solana:[1-9A-HJ-NP-Za-km-z]{20,}", "", out)
+        self.assertIsNone(re.search(r"[1-9A-HJ-NP-Za-km-z]{32,}", residual))
+
+    def test_unknown_fields_dropped(self):
+        payload = dict(_SETTLED)
+        payload.update({"apiKey": "should-not-leak", "authorizationNonce": _NONCE,
+                        "paymentResponse": "base64-" + _TX})
+        payload["evidence"] = dict(_SETTLED["evidence"], rawLogs=[{"data": _TX}])
+        r = redact_evidence(payload)
+        text = json.dumps(r)
+        for secret in (_TX, _NONCE, "should-not-leak", "rawLogs", "base64-", "apiKey"):
+            self.assertNotIn(secret, text)
+        for dropped in ("authorizationNonce", "paymentResponse", "rawLogs", "apiKey"):
+            self.assertNotIn(dropped, r)
+
+    def test_fingerprint_and_scrub_helpers(self):
+        self.assertEqual(fingerprint(_TX), "0x6bfdb419" + _ELL + "336eec")
+        self.assertEqual(fingerprint(_PAYER), "0x5c2f" + _ELL + "75af")
+        self.assertEqual(fingerprint(_SOL_PUBKEY), _SOL_PUBKEY[:4] + _ELL + _SOL_PUBKEY[-4:])
+        self.assertIsNone(fingerprint(None))
+        self.assertIsNone(fingerprint(""))
+        scrubbed = scrub_redacted_text(f"see {_TX} and {_PAYER} at 2026-12-26T00:00:00Z")
+        self.assertNoSecrets(scrubbed, "scrub")
+        self.assertIn("2026-12-26", scrubbed)
+
+    def test_conformance_fixture_redacts_cleanly(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        fixture = os.path.join(os.path.dirname(os.path.dirname(here)),
+                               "fixtures", "conformance-v0.1.0.json")
+        if not os.path.exists(fixture):
+            self.skipTest("fixture not present in this install layout")
+        with open(fixture, "r", encoding="utf-8") as fh:
+            sample = json.load(fh)
+        tx = sample["fixtures"][0]["input"]["transaction"]
+        expected = sample["fixtures"][0]["input"]["expected"]
+        r = redact_evidence({
+            "verdict": "settled", "network": expected["network"], "transaction": tx,
+            "reason": "Finalized Circle USDC transfer matches the expected payment.",
+            "boundBy": "authorization",
+            "evidence": {"transaction": tx, "from": expected["payer"], "to": expected["payTo"],
+                         "amount": expected["amount"], "blockNumber": "76304540", "logIndex": "37"},
+        })
+        text = format_redacted_summary(r)
+        self.assertNoSecrets(json.dumps(r), "fixture-json")
+        self.assertNoSecrets(text, "fixture-text")
+        for s in (tx, expected["payer"], expected["payTo"], expected["authorizationNonce"]):
+            self.assertNotIn(s.lower(), json.dumps(r).lower())
+            self.assertNotIn(s.lower(), text.lower())
+        self.assertEqual(r["transactionFingerprint"], tx[:10] + _ELL + tx[-6:])
+
+    def test_rejects_non_mapping(self):
+        for bad in (None, "x", 42, []):
+            with self.assertRaises(TypeError):
+                redact_evidence(bad)
 
 
 if __name__ == "__main__":

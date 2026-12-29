@@ -1,0 +1,84 @@
+name: Publish biu-x402 to PyPI (OIDC Trusted Publishing)
+
+# Zero-secret publishing: no PYPI_API_TOKEN or repository secret is used.
+# PyPI authenticates this workflow through OpenID Connect (Trusted Publishing).
+# One-time setup on PyPI (Project -> Publishing -> Add a new pending publisher):
+#   PyPI Project Name:     biu-x402
+#   Owner:                 biubrave
+#   Repository name:       x402-settlement-verifier
+#   Workflow name:         publish-pypi.yml
+#   Environment name:      (leave empty)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run tests, build and twine check without publishing"
+        type: boolean
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run Python SDK tests
+        run: python -m unittest discover -s python/tests -v
+
+  publish:
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build and twine
+        run: python -m pip install --upgrade pip build twine
+
+      - name: Build wheel and sdist
+        working-directory: python
+        run: python -m build --outdir dist
+
+      - name: Check package metadata and tarball
+        working-directory: python
+        run: |
+          ls -la dist
+          twine check dist/*
+
+      - name: Check if version is already published on PyPI
+        id: check_version
+        working-directory: python
+        run: |
+          PKG_NAME="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['name'])")"
+          PKG_VER="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
+          echo "name=$PKG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$PKG_VER" >> "$GITHUB_OUTPUT"
+          if curl -fsS "https://pypi.org/pypi/${PKG_NAME}/${PKG_VER}/json" >/dev/null 2>&1; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "${PKG_NAME} ${PKG_VER} is already published on PyPI; skipping publish."
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish to PyPI via OIDC Trusted Publishing
+        if: ${{ inputs.dry_run != true && steps.check_version.outputs.already_published != 'true' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/dist

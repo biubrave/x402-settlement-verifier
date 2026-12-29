@@ -185,6 +185,25 @@ Staging, read-only, no SLA, not audited. Not a production or mainnet payment com
 
 From a repository checkout, run `node --test test/paystage-receipt-evidence.test.mjs` (Node 20+, offline, no wallet). The [PayStage fixture](https://github.com/base-buzz/paystage/blob/0c301fe5872057e8ac2b7cddab4cf119d6f9fab1/packages/receipt-verify/tests/fixtures/live-receipt.json) is reproduced unmodified under its [MIT notice](fixtures/paystage-live-receipt.LICENSE.txt). It and the separate historical Sepolia control do not represent one checkout.
 
+## Share-safe redacted receipt (`./redact`)
+
+Pasting a full verifier result into a public issue, support ticket or chat leaks the counterparty wallet, the full transaction hash and exact timestamps. `redactEvidence(result)` returns a `biu-redacted-evidence/v1` object with no full 66-char hash, no full 42-char address, no base58 Solana key and no second-level timestamp — only `verdict`, `reason`, `network`, `boundBy`, `quorumProvidersCount`, short `prefix…suffix` fingerprints, amount, block number / log index / UTC block date, `readOnly: true`, `fundsMoved: false` and an explicit privacy notice. `formatRedactedSummary(result)` renders the same thing as a copy-paste-ready text block. Pure ESM, zero dependencies (Node 20+ and Cloudflare Workers); the Python SDK mirrors it as `redact_evidence` / `format_redacted_summary`.
+
+```js
+import { redactEvidence, formatRedactedSummary } from "x402-settlement-verifier/redact";
+
+const safe = redactEvidence(result);           // plain object -> JSON.stringify / attach to a ticket
+console.log(formatRedactedSummary(result));    // ready-to-paste proof block
+// BIU x402 — redacted settlement proof
+// verdict: settled
+// transactionFingerprint: 0x6bfdb419…336eec
+// ...
+// readOnly: true
+// fundsMoved: false
+```
+
+Fingerprints are pseudonymous, not anonymous: anyone who already has the full hash can confirm a guess, so omit them too if the transfer itself should not be recognisable. Redaction says nothing about invoice/order binding or delivery.
+
 ## Usage
 
 ```js
