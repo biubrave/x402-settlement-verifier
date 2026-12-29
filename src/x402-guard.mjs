@@ -4,21 +4,83 @@
  * reach the signing path. Holds no keys, moves no funds, stores nothing.
  * Works in Node >= 20 and Cloudflare Workers (uses only standard globals). */
 
+/* Official Circle native USDC contract (EVM) or mint (Solana) per CAIP-2 network.
+ * EVM entries are matched case-insensitively; Solana entries are case-sensitive base58. */
 export const CIRCLE_USDC_BY_NETWORK = Object.freeze({
   "eip155:8453": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
   "eip155:84532": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+  "eip155:1": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+  "eip155:42161": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+  "eip155:10": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
+  "eip155:137": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
+  "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
   "base": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
-  "base-sepolia": "0x036cbd53842c5426634e7929541ec2318f3dcf7e"
+  "base-sepolia": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+  "ethereum": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+  "arbitrum": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+  "optimism": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
+  "polygon": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
+  "solana": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 });
 
-const NETWORK_ALIASES = Object.freeze({ "base": "eip155:8453", "base-sepolia": "eip155:84532" });
+/* Aliases include x402 v1 short names. Note: the Solana CAIP-2 id is case-sensitive. */
+const NETWORK_ALIASES = Object.freeze({
+  "base": "eip155:8453",
+  "base-sepolia": "eip155:84532",
+  "ethereum": "eip155:1",
+  "arbitrum": "eip155:42161",
+  "optimism": "eip155:10",
+  "polygon": "eip155:137",
+  "solana": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+});
 const CANONICAL_NETWORKS = Object.freeze([
-  "eip155:8453", "eip155:84532"
+  "eip155:8453", "eip155:84532", "eip155:1", "eip155:42161", "eip155:10", "eip155:137",
+  "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 ]);
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
 const ATOMIC = /^[0-9]{1,78}$/;
 const USD = /^[0-9]{1,18}(\.[0-9]{1,6})?$/;
 const ZERO_ADDR = "0x" + "0".repeat(40);
+
+/* Base58 (Bitcoin alphabet) -> byte array, or null if invalid. Zero dependencies. */
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BASE58_INDEX = (() => {
+  const map = new Map();
+  for (let i = 0; i < BASE58_ALPHABET.length; i++) map.set(BASE58_ALPHABET[i], i);
+  return map;
+})();
+
+function decodeBase58(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 64) return null;
+  let num = 0n;
+  for (const ch of value) {
+    const digit = BASE58_INDEX.get(ch);
+    if (digit === undefined) return null;
+    num = num * 58n + BigInt(digit);
+  }
+  let body = [];
+  if (num > 0n) {
+    let hex = num.toString(16);
+    if (hex.length % 2) hex = "0" + hex;
+    for (let i = 0; i < hex.length; i += 2) body.push(parseInt(hex.slice(i, i + 2), 16));
+  }
+  let leadingZeros = 0;
+  while (leadingZeros < value.length && value[leadingZeros] === "1") leadingZeros++;
+  return [...new Array(leadingZeros).fill(0), ...body];
+}
+
+/* A Solana address is a base58-encoded 32-byte public key, not all-zero. Case-sensitive. */
+function isValidSolanaAddress(value) {
+  if (typeof value !== "string") return false;
+  const bytes = decodeBase58(value);
+  if (!bytes || bytes.length !== 32) return false;
+  return bytes.some(b => b !== 0);
+}
+
+const isSolanaNetwork = network => typeof network === "string" && network.startsWith("solana:");
+/* Normalize a payTo for comparison on the given network: EVM addresses lower-case,
+ * Solana base58 preserves case. */
+const payToKey = (network, value) => isSolanaNetwork(network) ? value : lower(value);
 
 const MAX_HEADER_CHARS = 16384;
 const MAX_BODY_CHARS = 65536;
@@ -89,7 +151,9 @@ function usdcFor(network) {
   const key = NETWORK_ALIASES[network] ?? network;
   if (!CANONICAL_NETWORKS.includes(key)) return null;
   const asset = CIRCLE_USDC_BY_NETWORK[key];
-  return typeof asset === "string" && ADDR.test(asset) ? asset.toLowerCase() : null;
+  if (typeof asset !== "string") return null;
+  if (isSolanaNetwork(key)) return isValidSolanaAddress(asset) ? asset : null;
+  return ADDR.test(asset) ? asset.toLowerCase() : null;
 }
 
 /* Parse a USDC USD amount (number or string) into 6-decimal atomic units as BigInt.
@@ -308,7 +372,12 @@ function normalizePolicy(policy) {
     const canonical = canonicalNetwork(n);
     if (canonical && !allowedNetworks.includes(canonical)) allowedNetworks.push(canonical);
   }
-  const lowerList = v => Array.isArray(v) ? v.filter(x => typeof x === "string" && ADDR.test(x)).map(lower) : [];
+  // Normalize payTo list entries. EVM addresses are lower-cased; Solana base58 is
+  // case-sensitive and kept as-is. Both are validated to be structurally sound.
+  const normalizePayToList = v => Array.isArray(v)
+    ? v.filter(x => typeof x === "string" && (ADDR.test(x) || isValidSolanaAddress(x)))
+        .map(x => (ADDR.test(x) ? x.toLowerCase() : x))
+    : [];
   let maxTimeoutSeconds = DEFAULT_MAX_TIMEOUT_SECONDS;
   if (p.maxTimeoutSeconds !== undefined && p.maxTimeoutSeconds !== null) {
     if (Number.isSafeInteger(p.maxTimeoutSeconds) && p.maxTimeoutSeconds > 0) maxTimeoutSeconds = p.maxTimeoutSeconds;
@@ -316,8 +385,8 @@ function normalizePolicy(policy) {
   }
   return {
     allowedNetworks,
-    blockedPayTo: new Set(lowerList(p.blockedPayTo)),
-    allowedPayTo: lowerList(p.allowedPayTo),
+    blockedPayToRaw: normalizePayToList(p.blockedPayTo),
+    allowedPayToRaw: normalizePayToList(p.allowedPayTo),
     maxTimeoutSeconds
   };
 }
@@ -393,17 +462,27 @@ export async function inspectX402Challenge(challengeOrResponse, policy) {
 
       const expectedAsset = canonical ? usdcFor(canonical) : null;
       const asset = accept.asset;
-      if (!expectedAsset || typeof asset !== "string" || lower(asset) !== expectedAsset) {
+      const assetOk = typeof asset === "string" && !!expectedAsset &&
+        (isSolanaNetwork(canonical) ? asset === expectedAsset : lower(asset) === expectedAsset);
+      if (!assetOk) {
         accFindings.push(finding("UNSUPPORTED_ASSET", "Asset is not Circle native USDC for the stated network.", { acceptIndex: index }));
       }
 
       const payTo = accept.payTo;
-      if (typeof payTo !== "string" || !ADDR.test(payTo) || lower(payTo) === ZERO_ADDR) {
-        accFindings.push(finding("INVALID_PAY_TO", "payTo is not a valid non-zero EVM address.", { acceptIndex: index }));
-      } else if (norm.blockedPayTo.has(lower(payTo))) {
-        accFindings.push(finding("BLOCKED_PAY_TO", "payTo is on the policy blockedPayTo list.", { acceptIndex: index }));
-      } else if (norm.allowedPayTo.length > 0 && !norm.allowedPayTo.includes(lower(payTo))) {
-        accFindings.push(finding("PAY_TO_NOT_ALLOWED", "payTo is not on the policy allowedPayTo list.", { acceptIndex: index }));
+      const payToValid = typeof payTo === "string" && (isSolanaNetwork(canonical)
+        ? isValidSolanaAddress(payTo)
+        : (ADDR.test(payTo) && lower(payTo) !== ZERO_ADDR));
+      if (!payToValid) {
+        accFindings.push(finding("INVALID_PAY_TO", "payTo is not a valid non-zero address for the stated network.", { acceptIndex: index }));
+      } else {
+        const key = payToKey(canonical, payTo);
+        const blocked = norm.blockedPayToRaw.includes(key);
+        const notAllowed = norm.allowedPayToRaw.length > 0 && !norm.allowedPayToRaw.includes(key);
+        if (blocked) {
+          accFindings.push(finding("BLOCKED_PAY_TO", "payTo is on the policy blockedPayTo list.", { acceptIndex: index }));
+        } else if (notAllowed) {
+          accFindings.push(finding("PAY_TO_NOT_ALLOWED", "payTo is not on the policy allowedPayTo list.", { acceptIndex: index }));
+        }
       }
 
       // v2 uses amount; v1 uses maxAmountRequired.
@@ -442,7 +521,7 @@ export async function inspectX402Challenge(challengeOrResponse, policy) {
             scheme,
             network: canonical,
             asset: expectedAsset,
-            payTo: lower(payTo),
+            payTo: payToKey(canonical, payTo),
             payToOriginal: payTo,
             amount: amountAtomic.toString(),
             maxTimeoutSeconds: timeout,

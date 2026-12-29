@@ -9,6 +9,22 @@ import {
 
 const USDC_8453 = CIRCLE_USDC_BY_NETWORK["eip155:8453"];
 const USDC_84532 = CIRCLE_USDC_BY_NETWORK["eip155:84532"];
+const USDC_ARB = CIRCLE_USDC_BY_NETWORK["eip155:42161"];
+const USDC_OP = CIRCLE_USDC_BY_NETWORK["eip155:10"];
+const USDC_POLYGON = CIRCLE_USDC_BY_NETWORK["eip155:137"];
+const SOLANA_NETWORK = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
+const USDC_SOLANA = CIRCLE_USDC_BY_NETWORK[SOLANA_NETWORK];
+// A deterministic, valid non-zero Solana 32-byte base58 pubkey (computed from a fixed
+// byte buffer rather than a magic string, so it is not mistaken for a secret).
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function solanaPubkeyFromBuffer(bytes) {
+  let n = BigInt("0x" + Buffer.from(bytes).toString("hex"));
+  let out = "";
+  while (n > 0n) { out = BASE58_ALPHABET[Number(n % 58n)] + out; n /= 58n; }
+  return out;
+}
+const PAY_TO_SOLANA = solanaPubkeyFromBuffer([0x11, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+const ZERO_SOLANA = "11111111111111111111111111111111"; // System Program (all-zero key)
 const PAY_TO = "0x" + "22".repeat(20);
 const b64 = obj => Buffer.from(JSON.stringify(obj)).toString("base64");
 const headerChallenge = obj => new Response(null, {
@@ -389,4 +405,162 @@ test("guardX402Fetch fail-closed on audit unreachable unless opted out", async (
   const guardedTolerant = guardX402Fetch(stub, { ...POLICY, prepayAuditUrl: "https://audit.example.com/v1", prepayAuditFailClosed: false });
   const res = await guardedTolerant("https://example.com/pay");
   assert.equal(res.status, 402);
+});
+/* ---------- multi-chain Circle USDC ---------- */
+
+function evmChallenge(network, asset, overrides = {}) {
+  return {
+    x402Version: 2,
+    accepts: [{
+      amount: "1000",
+      scheme: "exact",
+      network,
+      asset,
+      payTo: PAY_TO,
+      maxTimeoutSeconds: 60,
+      ...overrides
+    }]
+  };
+}
+
+test("multi-chain table: Arbitrum / Optimism / Polygon / Ethereum USDC and Solana mint are present", () => {
+  assert.equal(CIRCLE_USDC_BY_NETWORK["eip155:42161"].toLowerCase(), "0xaf88d065e77c8cc2239327c5edb3a432268e5831");
+  assert.equal(CIRCLE_USDC_BY_NETWORK["eip155:10"].toLowerCase(), "0x0b2c639c533813f4aa9d7837caf62653d097ff85");
+  assert.equal(CIRCLE_USDC_BY_NETWORK["eip155:137"].toLowerCase(), "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359");
+  assert.equal(CIRCLE_USDC_BY_NETWORK["eip155:1"].toLowerCase(), "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
+  assert.equal(CIRCLE_USDC_BY_NETWORK["arbitrum"], CIRCLE_USDC_BY_NETWORK["eip155:42161"]);
+  assert.equal(CIRCLE_USDC_BY_NETWORK["optimism"], CIRCLE_USDC_BY_NETWORK["eip155:10"]);
+  assert.equal(CIRCLE_USDC_BY_NETWORK["polygon"], CIRCLE_USDC_BY_NETWORK["eip155:137"]);
+  assert.equal(CIRCLE_USDC_BY_NETWORK["ethereum"], CIRCLE_USDC_BY_NETWORK["eip155:1"]);
+  assert.equal(CIRCLE_USDC_BY_NETWORK["solana"], CIRCLE_USDC_BY_NETWORK[SOLANA_NETWORK]);
+  assert.equal(USDC_SOLANA.startsWith("0x"), false, "Solana mint is base58, not hex");
+});
+
+test("L2 USDC allows only when the policy opts into that network", async () => {
+  for (const [network, asset] of [["eip155:42161", USDC_ARB], ["eip155:10", USDC_OP], ["eip155:137", USDC_POLYGON]]) {
+    // Default policy is Base-only: an L2 challenge is NOT allowed by default.
+    const blocked = await inspectX402Challenge(headerChallenge(evmChallenge(network, asset)), POLICY);
+    assert.equal(blocked.safe, false, network);
+    assert.equal(blocked.reason, "UNSUPPORTED_NETWORK", network);
+
+    // Opting into the network allows it.
+    const ok = await inspectX402Challenge(
+      headerChallenge(evmChallenge(network, asset)),
+      { ...POLICY, allowedNetworks: [network] }
+    );
+    assert.equal(ok.safe, true, network);
+    assert.equal(ok.selectedAccept.network, network, network);
+    assert.equal(ok.selectedAccept.asset, asset.toLowerCase(), network);
+  }
+});
+
+test("L2 network with a look-alike asset is rejected as UNSUPPORTED_ASSET", async () => {
+  const res = await inspectX402Challenge(
+    headerChallenge(evmChallenge("eip155:42161", USDC_8453)),
+    { ...POLICY, allowedNetworks: ["eip155:42161"] }
+  );
+  assert.equal(res.safe, false);
+  assert.equal(res.reason, "UNSUPPORTED_ASSET");
+});
+
+test("Solana USDC: base58 mint + payTo validated case-sensitively when opted in", async () => {
+  const solanaChallenge = {
+    x402Version: 2,
+    accepts: [{
+      amount: "1000",
+      scheme: "exact",
+      network: SOLANA_NETWORK,
+      asset: USDC_SOLANA,
+      payTo: PAY_TO_SOLANA,
+      maxTimeoutSeconds: 60
+    }]
+  };
+  const policy = { ...POLICY, allowedNetworks: [SOLANA_NETWORK] };
+
+  // Default policy (Base only) must NOT allow Solana.
+  const blocked = await inspectX402Challenge(headerChallenge(solanaChallenge), POLICY);
+  assert.equal(blocked.safe, false);
+  assert.equal(blocked.reason, "UNSUPPORTED_NETWORK");
+
+  // Opted in: valid Solana mint + valid base58 payTo -> allow, preserving case.
+  const ok = await inspectX402Challenge(headerChallenge(solanaChallenge), policy);
+  assert.equal(ok.safe, true);
+  assert.equal(ok.selectedAccept.network, SOLANA_NETWORK);
+  assert.equal(ok.selectedAccept.asset, USDC_SOLANA);
+  assert.equal(ok.selectedAccept.payTo, PAY_TO_SOLANA, "Solana payTo must keep its case");
+
+  // Wrong-case mint is rejected (base58 is case-sensitive).
+  const badCase = await inspectX402Challenge(
+    headerChallenge({ ...solanaChallenge, accepts: [{ ...solanaChallenge.accepts[0], asset: USDC_SOLANA.toLowerCase() }] }),
+    policy
+  );
+  assert.equal(badCase.safe, false);
+  assert.equal(badCase.reason, "UNSUPPORTED_ASSET");
+
+  // A 0x EVM address is not a valid Solana payTo.
+  const evmPayTo = await inspectX402Challenge(
+    headerChallenge({ ...solanaChallenge, accepts: [{ ...solanaChallenge.accepts[0], payTo: PAY_TO }] }),
+    policy
+  );
+  assert.equal(evmPayTo.safe, false);
+  assert.equal(evmPayTo.reason, "INVALID_PAY_TO");
+
+  // All-zero (111...1) key is rejected.
+  const zeroKey = await inspectX402Challenge(
+    headerChallenge({ ...solanaChallenge, accepts: [{ ...solanaChallenge.accepts[0], payTo: ZERO_SOLANA }] }),
+    policy
+  );
+  assert.equal(zeroKey.safe, false);
+  assert.equal(zeroKey.reason, "INVALID_PAY_TO");
+
+  // Garbage base58 is rejected.
+  const garbage = await inspectX402Challenge(
+    headerChallenge({ ...solanaChallenge, accepts: [{ ...solanaChallenge.accepts[0], payTo: "not-a-solana-key" }] }),
+    policy
+  );
+  assert.equal(garbage.safe, false);
+  assert.equal(garbage.reason, "INVALID_PAY_TO");
+});
+
+test("multi-chain policy can allow Base + Solana together and picks the cheapest passing accept", async () => {
+  const challenge = {
+    x402Version: 2,
+    accepts: [
+      { amount: "2000", scheme: "exact", network: "eip155:8453", asset: USDC_8453, payTo: PAY_TO, maxTimeoutSeconds: 60 },
+      { amount: "1000", scheme: "exact", network: SOLANA_NETWORK, asset: USDC_SOLANA, payTo: PAY_TO_SOLANA, maxTimeoutSeconds: 60 }
+    ]
+  };
+  const res = await inspectX402Challenge(
+    headerChallenge(challenge),
+    { ...POLICY, allowedNetworks: ["eip155:8453", SOLANA_NETWORK] }
+  );
+  assert.equal(res.safe, true);
+  assert.equal(res.selectedAccept.network, SOLANA_NETWORK);
+  assert.equal(res.selectedAccept.amount, "1000");
+});
+
+test("Solana payTo allow/block lists compare case-sensitively", async () => {
+  const challenge = {
+    x402Version: 2,
+    accepts: [{
+      amount: "1000", scheme: "exact", network: SOLANA_NETWORK,
+      asset: USDC_SOLANA, payTo: PAY_TO_SOLANA, maxTimeoutSeconds: 60
+    }]
+  };
+  const policy = { ...POLICY, allowedNetworks: [SOLANA_NETWORK] };
+
+  const blocked = await inspectX402Challenge(headerChallenge(challenge), { ...policy, blockedPayTo: [PAY_TO_SOLANA] });
+  assert.equal(blocked.safe, false);
+  assert.equal(blocked.reason, "BLOCKED_PAY_TO");
+
+  const otherSolana = solanaPubkeyFromBuffer([0x22, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+  const notAllowed = await inspectX402Challenge(headerChallenge(challenge), {
+    ...policy,
+    allowedPayTo: [otherSolana]
+  });
+  assert.equal(notAllowed.safe, false);
+  assert.equal(notAllowed.reason, "PAY_TO_NOT_ALLOWED");
+
+  const allowed = await inspectX402Challenge(headerChallenge(challenge), { ...policy, allowedPayTo: [PAY_TO_SOLANA] });
+  assert.equal(allowed.safe, true);
 });

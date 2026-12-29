@@ -41,9 +41,9 @@ try {
 What it checks, fail-closed, before your wallet ever signs:
 
 - **No cap = no payment.** `inspectX402Challenge` blocks with `MISSING_SPEND_CAP` unless you set `maxAmountAtomic` (BigInt / numeric string) or `maxAmountUsd` (converted safely to 6-decimal USDC atomic units, no float drift).
-- **Only real Circle USDC.** Address is matched exactly per network (`CIRCLE_USDC_BY_NETWORK`: Base `eip155:8453`, Base Sepolia `eip155:84532`, plus `base` / `base-sepolia` aliases). Spoofed or look-alike tokens are `UNSUPPORTED_ASSET`.
+- **Only real Circle USDC.** Address or mint is matched exactly per network (`CIRCLE_USDC_BY_NETWORK`: Base `eip155:8453`, Base Sepolia `eip155:84532`, and, when you opt in via `allowedNetworks`, Ethereum `eip155:1`, Arbitrum `eip155:42161`, Optimism `eip155:10`, Polygon `eip155:137`, and Solana `solana:…`). EVM addresses are compared case-insensitively; Solana base58 mint and `payTo` are compared case-sensitively and base58-decoded to exactly 32 bytes. Spoofed or look-alike tokens are `UNSUPPORTED_ASSET`.
 - **Known recipient or none.** Valid 42-char EVM `payTo`, never the zero address, checked against `blockedPayTo` and optional `allowedPayTo`.
-- **Exact scheme, Base only, bounded amount & timeout.** `scheme === "exact"`, allowed networks (default `["eip155:8453"]`), a hard `maxTimeoutSeconds` bound (default 600 s), and zero/negative/NaN amounts are rejected.
+- **Exact scheme, bounded amount & timeout.** `scheme === "exact"`, allowed networks (default `["eip155:8453"]`; opt into L2s / Solana explicitly), a hard `maxTimeoutSeconds` bound (default 600 s), and zero/negative/NaN amounts are rejected.
 - **No SSRF / exfil.** Blocks non-HTTPS URLs (unless `allowHttpLocalhost: true` for local tests) and loopback, RFC1918, link-local/cloud-metadata (`169.254.169.254`), `.internal` and `.local` hosts (also blocks hex/decimal-encoded 127.0.0.1, which `new URL` normalizes).
 
 Failed assumptions block with structured `{ code, message, details }` via `X402GuardError` (`err.verdict === "block"`); `policy.onBlocked?.(result, ctx)` gets the same result for observability but can never turn a block into an allow. Optional `policy.prepayAuditUrl` (e.g. a `POST /v1/x402/audit` or Pre-Pay Guard‑style `POST /v1/prepay-check` endpoint) runs a server-side reputation/OFAC check on the approved challenge and blocks (`PREPAY_AUDIT_BLOCKED`) or fails closed (`PREPAY_AUDIT_UNAVAILABLE`) unless you opt out with `prepayAuditFailClosed: false`. The audit body never contains wallet keys or private data. Use it alone or inspect a challenge directly:
@@ -56,12 +56,93 @@ const check = await inspectX402Challenge(their402Response, { maxAmountUsd: 5.0 }
 
 This guard is read-only: it never holds keys, connects a wallet, or moves funds. DNS rebinding and HTTP redirects are residual limitations of any hostname-based URL check — pin hosts you trust. It blocks the *signing of an unsafe challenge*; it is not a replacement for the verifier's post-payment settlement check.
 
+## Seller-Side Replay Guard (`./middleware`)
+
+The #1 seller-side x402 pain point is concurrency: two `/settle` requests for the same payment arriving at once, or a replayed transaction hash / EIP-3009 authorization nonce settling the same resource twice. This zero-dependency middleware verifies the settlement **and** atomically claims a canonical replay key immediately after a `settled` verdict, so a duplicate or concurrent submission answers `verdict: "replayed"` (HTTP `409`) instead of re-releasing the paid resource.
+
+```js
+import { createX402SellerGuard } from "x402-settlement-verifier/middleware";
+
+const guard = createX402SellerGuard({
+  network: "eip155:8453",
+  payTo: "0x…",             // your wallet from the 402 requirements
+  amount: "1000",           // USDC atomic units the gate expects
+  authorizationNonce: "0x…", // optional EIP-3009 nonce to bind the replay key
+  // mode: "hosted"          // use POST https://api.usebiu.com/v1/x402/verify (default is the local two-node verifier)
+});
+
+const result = await guard({ transaction: "0x…" });
+if (result.ok) { /* settled + claimed once: release the resource */ }
+else if (result.verdict === "replayed") { /* HTTP 409: already settled, ignore */ }
+else if (result.verdict === "rejected") { /* HTTP 402: not a valid payment */ }
+else { /* pending / unavailable / contradictory: HTTP 503, never release */ }
+```
+
+The core guard never marks `pending` / `unavailable` / `contradictory` / `rejected` as consumed, so a retry can still legitimately settle. `verdict: "replayed"` never lies about the transaction — it means a previous identical key was claimed. `guard.release(key)` is exposed for handlers that accept a claim and later want to let a retry through (e.g. when downstream delivery fails).
+
+### Express
+
+```js
+import express from "express";
+import { createExpressX402Guard } from "x402-settlement-verifier/middleware";
+
+const app = express();
+app.post("/settle", createExpressX402Guard({
+  network: "eip155:8453",
+  payTo: "0x…",
+  amount: "1000",
+  // mode: "hosted"           // optional hosted verifier
+}), (req, res) => {
+  // req.x402Evidence.verdict === "settled" -> release the resource
+  res.json({ ok: true, tx: req.x402Evidence.evidence.transaction });
+});
+// The guard writes 402 / 409 / 503 JSON itself on non-settled proofs.
+```
+
+### Hono / Cloudflare Workers / Next.js App Router / Deno / Bun
+
+```js
+import { Hono } from "hono";
+import { createFetchX402Guard } from "x402-settlement-verifier/middleware";
+
+const paid = createFetchX402Guard({
+  network: "eip155:8453",
+  payTo: "0x…",
+  amount: "1000",
+  // mode: "hosted"
+});
+const app = new Hono();
+app.post("/settle", (c) =>
+  paid(c.req.raw, async (_request, ctx) => {
+    // ctx.verdict === "settled" && ctx.key claimed exactly once
+    return c.json({ ok: true, tx: ctx.evidence.transaction });
+  })
+);
+```
+
+The Fetch wrapper is a standard `(request, handler)` function, so it works with any Web-Fetch runtime (Cloudflare Workers, Next.js Route Handlers, Deno, Bun) without binding to a framework.
+
+### Multi-chain buyer guard (Base + Solana)
+
+```js
+import { guardX402Fetch } from "x402-settlement-verifier/guard";
+
+const fetchGuard = guardX402Fetch(fetch, {
+  maxAmountUsd: 5.0,
+  allowedNetworks: ["eip155:8453", "solana:…"], // opt into Solana alongside Base
+});
+const res = await fetchGuard("https://gate.example.com/pay", { headers: { accept: "application/x-402+json" } });
+if (res.status === 402) { /* safe challenge — proceed to pay on Base or Solana */ }
+```
+
+Only networks you explicitly allow are inspected; the default stays fail-closed Base-only, so existing callers are unaffected.
+
 ## Status
 
 Staging, read-only, no SLA, not audited. Not a production or mainnet payment component.
 
-- Base (`eip155:8453`) and Base Sepolia (`eip155:84532`), Circle native USDC.
-- `exact`-scheme single transfers only (EIP-3009 `transferWithAuthorization` produces exactly one `Transfer` log). It does not cover `upto`, `batch-settlement`, `clearing`, `auth-capture`, non-EVM networks or look-alike tokens, and it keeps no nonce or replay registry. When you pass the optional `authorizationNonce` from the payment payload, it also requires the matching Circle USDC `AuthorizationUsed(authorizer, nonce)` event in the same transaction.
+- Settlement verification is currently for **Base (`eip155:8453`) and Base Sepolia (`eip155:84532`)** Circle native USDC. The buyer guard (`./guard`) additionally inspects/validates L2 and Solana challenges today; the seller middleware's *hosted* verifier (`mode: "hosted"`) can check any network the endpoint supports, while the bundled local two-node verifier stays Base / Base Sepolia.
+- `exact`-scheme single transfers only (EIP-3009 `transferWithAuthorization` produces exactly one `Transfer` log). It does not cover `upto`, `batch-settlement`, `clearing`, `auth-capture`, or look-alike tokens. When you pass the optional `authorizationNonce` from the payment payload, it also requires the matching Circle USDC `AuthorizationUsed(authorizer, nonce)` event in the same transaction. The seller middleware is the **replay/idempotency** layer on top; the verifier itself keeps no nonce or replay registry.
 - `settled` requires the transaction to be at or below the `finalized` block, about 13 minutes after inclusion on Base. It is for asynchronous confirmation, reconciliation and post-incident evidence, **not** a synchronous release gate.
 - A public read-only endpoint is available at `POST https://api.usebiu.com/v1/x402/verify` (free, rate-limited, server-to-server, no SLA).
 - Paid Base Mainnet x402 endpoints (`$0.001` settlement verifier and `$0.005` Pre-Pay Guard, Base Circle USDC, HTTP `503` without settling if RPC quorum is unavailable): `POST https://pay.usebiu.com/v1/verify` and `POST https://pay.usebiu.com/v1/prepay-check` (discovery: `GET https://pay.usebiu.com/.well-known/x402`).
@@ -227,7 +308,7 @@ No dependencies. Node 20+.
 npm test
 ```
 
-The tests use mock fetchers (no network) and cover the quorum, failover, retry, time budget, wrong-chain disqualification, `contradictory` with per-provider observations, exact-amount matching, optional `authorizationNonce` binding, `boundBy` on settled results and log lines, pool validation, the structured log line and the HTTP/MCP adapters.
+The tests use mock fetchers (no network) and cover the quorum, failover, retry, time budget, wrong-chain disqualification, `contradictory` with per-provider observations, exact-amount matching, optional `authorizationNonce` binding, `boundBy` on settled results and log lines, pool validation, the structured log line, the HTTP/MCP adapters, the multi-chain buyer guard (EVM L2s + Solana base58) and the seller replay/idempotency middleware (Express + Web Fetch, concurrent claim races, 402/409/503 mapping).
 
 ## Limits worth knowing
 
