@@ -1,6 +1,6 @@
 {
   "name": "x402-settlement-verifier",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "Read-only check that an x402 payment really settled as a finalized Circle USDC transfer on Base or Base Sepolia.",
   "license": "MIT",
@@ -26,12 +26,15 @@
     ".": "./src/x402-settlement.mjs",
     "./http": "./src/x402-http.mjs",
     "./mcp": "./src/x402-mcp-tool.mjs",
-    "./replay": "./examples/free-api-replay.mjs"
+    "./replay": "./examples/free-api-replay.mjs",
+    "./paystage": "./examples/paystage-receipt-evidence.mjs"
   },
   "files": [
     "src/",
     "examples/free-api-replay.mjs",
+    "examples/paystage-receipt-evidence.mjs",
     "fixtures/conformance-v0.1.0.json",
+    "docs/paystage-readonly-integration.md",
     "README.md",
     "LICENSE"
   ],
