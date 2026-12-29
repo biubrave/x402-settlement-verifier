@@ -305,12 +305,17 @@ The client does not discover a missing transaction hash, correlate invoices, ded
 For Python AI agents (LangChain, CrewAI, FastAPI, OpenAI Agents SDK, PydanticAI) a zero-dependency Python 3.10+ port lives in [`python/biu_x402`](python/README.md). Same unified model, pure standard library, no keys and no funds:
 
 ```python
-from biu_x402 import biu_prepay_check, biu_verify_payment, X402SellerGuard
+from biu_x402 import biu_prepay_check, biu_audit_x402, biu_verify_payment, X402SellerGuard
 
-audit = biu_prepay_check("https://seller.example.com/paid")        # free Pre-Pay Guard audit
+decision = biu_prepay_check("https://seller.example.com/paid")     # POST /v1/prepay/check -> biu-prepay-decision/v1
+# decision["decision"] in ("allow", "caution", "block"); method is GET or POST only (HEAD rejected client-side)
+audit = biu_audit_x402("https://seller.example.com/paid")          # legacy POST /v1/x402/audit -> biu-x402-audit/v1
 res = biu_verify_payment({"network": "eip155:8453", "payTo": "0x…", "amount": "1000",
                           "transaction": "0x…"}, protocol="x402")   # free settlement check
+# protocol="auto" routes to the unified multi-protocol POST /v1/verify (x402 / Solana / Tempo MPP / L402)
 ```
+
+Every request sends `User-Agent: biu-x402-python/0.1.0 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
 
 It also ships the buyer-side `inspect_x402_challenge` guard, the seller-side `X402SellerGuard` / `MemoryReplayStore` replay guard, a zero-dependency ASGI middleware (`ASGIReplayGuardMiddleware`, works with FastAPI/Starlette) and `create_agent_tools()` for the two super-tools. Tests: `python3 -m unittest discover -s python/tests -v`. See [`python/README.md`](python/README.md).
 

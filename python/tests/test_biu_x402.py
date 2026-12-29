@@ -25,6 +25,7 @@ if _PY_DIR not in sys.path:
 from biu_x402 import (  # noqa: E402
     CIRCLE_USDC_BY_NETWORK,
     X402GuardError,
+    biu_audit_x402,
     biu_prepay_check,
     biu_verify_payment,
     build_replay_key,
@@ -33,7 +34,11 @@ from biu_x402 import (  # noqa: E402
     inspect_x402_challenge,
     validate_outbound_url,
 )
-from biu_x402.client import BiuClientError  # noqa: E402
+from biu_x402.client import (  # noqa: E402
+    DEFAULT_USER_AGENT,
+    BiuClientError,
+    BiuMethodError,
+)
 from biu_x402.middleware import (  # noqa: E402
     ASGIReplayGuardMiddleware,
     MemoryReplayStore,
@@ -305,22 +310,84 @@ class TestValidateUrl(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestClient(unittest.TestCase):
-    def test_prepay_check_ok(self):
-        opener = _FakeOpener(_FakeResponse(200, json.dumps(
-            {"ok": True, "verdict": "safe", "schema": "biu-x402-audit/v1"}).encode()))
+    def _headers(self, req):
+        return {k.lower(): v for k, v in req.header_items()}
+
+    def test_prepay_check_posts_target_url_to_prepay_check(self):
+        opener = _FakeOpener(_FakeResponse(200, json.dumps({
+            "ok": True, "schema": "biu-prepay-decision/v1",
+            "decision": "allow", "grade": "A", "score": 100,
+            "audit": {"ok": True, "schema": "biu-x402-audit/v1"},
+            "discovery": None, "identity": None,
+        }).encode()))
         out = biu_prepay_check("https://seller.example.com/gate", opener=opener)
-        self.assertTrue(out["ok"])
-        self.assertEqual(out["verdict"], "safe")
+        self.assertEqual(out["schema"], "biu-prepay-decision/v1")
+        self.assertEqual(out["decision"], "allow")
+        self.assertEqual(out["grade"], "A")
+        self.assertIn("audit", out)
         req, _ = opener.calls[0]
-        self.assertTrue(req.full_url.endswith("/v1/x402/audit"))
+        self.assertTrue(req.full_url.endswith("/v1/prepay/check"))
+        self.assertNotIn("/v1/x402/audit", req.full_url)
         sent = json.loads(req.data.decode())
-        self.assertEqual(sent["endpointUrl"], "https://seller.example.com/gate")
+        self.assertEqual(sent["targetUrl"], "https://seller.example.com/gate")
+        self.assertNotIn("endpointUrl", sent)
         self.assertEqual(sent["method"], "POST")
+        self.assertEqual(req.get_method(), "POST")
+
+    def test_prepay_check_sends_clean_user_agent_and_json_headers(self):
+        opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"decision":"allow"}'))
+        biu_prepay_check("https://seller.example.com/gate", opener=opener)
+        headers = self._headers(opener.calls[0][0])
+        self.assertTrue(headers["user-agent"].startswith("biu-x402-python/"))
+        self.assertEqual(headers["user-agent"], DEFAULT_USER_AGENT)
+        self.assertEqual(headers["accept"], "application/json")
+        self.assertEqual(headers["content-type"], "application/json")
+        self.assertNotIn("origin", headers)
+
+    def test_user_agent_override(self):
+        opener = _FakeOpener(_FakeResponse(200, b'{"ok":true}'))
+        biu_prepay_check("https://seller.example.com/gate", opener=opener,
+                         user_agent="my-agent/1.0")
+        self.assertEqual(self._headers(opener.calls[0][0])["user-agent"],
+                         "my-agent/1.0")
+
+    def test_prepay_check_optional_fields(self):
+        opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"decision":"allow"}'))
+        biu_prepay_check("https://seller.example.com/gate", opener=opener,
+                         method="GET", max_expected_usd=0.01,
+                         agent_id="1242407", erc8004_chain="eip155:8453")
+        sent = json.loads(opener.calls[0][0].data.decode())
+        self.assertEqual(sent["method"], "GET")
+        self.assertEqual(sent["maxExpectedUsd"], "0.01")
+        self.assertIsInstance(sent["maxExpectedUsd"], str)
+        self.assertEqual(sent["agentId"], "1242407")
+        self.assertEqual(sent["erc8004Chain"], "eip155:8453")
 
     def test_prepay_check_unsafe_url_rejected(self):
         opener = _FakeOpener(_FakeResponse(200, b"{}"))
         with self.assertRaises(BiuClientError):
             biu_prepay_check("http://169.254.169.254/latest", opener=opener)
+        self.assertEqual(opener.calls, [])
+
+    def test_prepay_check_rejects_head_before_network(self):
+        opener = _FakeOpener(_FakeResponse(200, b"{}"))
+        with self.assertRaises(BiuMethodError):
+            biu_prepay_check("https://seller.example.com/gate",
+                             method="HEAD", opener=opener)
+        with self.assertRaises(ValueError):
+            biu_prepay_check("https://seller.example.com/gate",
+                             method="HEAD", opener=opener)
+        with self.assertRaises(BiuClientError):
+            biu_prepay_check("https://seller.example.com/gate",
+                             method="HEAD", opener=opener)
+        self.assertEqual(opener.calls, [])
+
+    def test_prepay_check_rejects_other_methods_before_network(self):
+        opener = _FakeOpener(_FakeResponse(200, b"{}"))
+        for bad in ("PUT", "DELETE", "PATCH", "", None, 123):
+            with self.assertRaises(BiuMethodError, msg=repr(bad)):
+                biu_prepay_check("https://seller.example.com/gate",
+                                 method=bad, opener=opener)
         self.assertEqual(opener.calls, [])
 
     def test_prepay_check_non_200_fails_closed(self):
@@ -339,6 +406,40 @@ class TestClient(unittest.TestCase):
         with self.assertRaises(BiuClientError):
             biu_prepay_check("https://seller.example.com/gate", opener=opener)
 
+    # -- raw audit helper ---------------------------------------------------
+
+    def test_audit_x402_posts_endpoint_url_to_legacy_audit(self):
+        opener = _FakeOpener(_FakeResponse(200, json.dumps(
+            {"ok": True, "schema": "biu-x402-audit/v1",
+             "verdict": "good"}).encode()))
+        out = biu_audit_x402("https://seller.example.com/gate", opener=opener)
+        self.assertEqual(out["schema"], "biu-x402-audit/v1")
+        self.assertEqual(out["verdict"], "good")
+        req, _ = opener.calls[0]
+        self.assertTrue(req.full_url.endswith("/v1/x402/audit"))
+        sent = json.loads(req.data.decode())
+        self.assertEqual(sent["endpointUrl"], "https://seller.example.com/gate")
+        self.assertNotIn("targetUrl", sent)
+        self.assertEqual(sent["method"], "POST")
+        headers = self._headers(req)
+        self.assertTrue(headers["user-agent"].startswith("biu-x402-python/"))
+        self.assertNotIn("origin", headers)
+
+    def test_audit_x402_rejects_head_before_network(self):
+        opener = _FakeOpener(_FakeResponse(200, b"{}"))
+        with self.assertRaises(BiuMethodError):
+            biu_audit_x402("https://seller.example.com/gate",
+                           method="HEAD", opener=opener)
+        self.assertEqual(opener.calls, [])
+
+    def test_audit_x402_unsafe_url_rejected(self):
+        opener = _FakeOpener(_FakeResponse(200, b"{}"))
+        with self.assertRaises(BiuClientError):
+            biu_audit_x402("https://127.0.0.1/gate", opener=opener)
+        self.assertEqual(opener.calls, [])
+
+    # -- verify payment -----------------------------------------------------
+
     def test_verify_payment_x402_ok(self):
         body = {"ok": True, "verdict": "settled", "boundBy": "tx"}
         opener = _FakeOpener(_FakeResponse(200, json.dumps(body).encode()))
@@ -347,17 +448,65 @@ class TestClient(unittest.TestCase):
              "transaction": "0x" + "aa" * 32},
             protocol="x402", opener=opener)
         self.assertEqual(out["verdict"], "settled")
-        self.assertTrue(opener.calls[0][0].full_url.endswith("/v1/x402/verify"))
+        req = opener.calls[0][0]
+        self.assertTrue(req.full_url.endswith("/v1/x402/verify"))
+        headers = self._headers(req)
+        self.assertTrue(headers["user-agent"].startswith("biu-x402-python/"))
+        self.assertEqual(headers["accept"], "application/json")
+        self.assertNotIn("origin", headers)
 
     def test_verify_payment_protocol_routing(self):
         for proto, path in [
             ("usdc", "/v1/usdc/verify"), ("solana", "/v1/solana/verify"),
             ("mpp", "/v1/mpp/verify"), ("erc8183", "/v1/erc8183/verify"),
-            ("l402", "/v1/l402/verify"), ("auto", "/v1/x402/verify"),
+            ("l402", "/v1/l402/verify"), ("auto", "/v1/verify"),
+            ("mpp-charge", "/v1/verify"), ("mpp-session", "/v1/verify"),
+            ("l402-proof", "/v1/verify"), ("l402-invoice", "/v1/verify"),
         ]:
             opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"verdict":"pending"}'))
             biu_verify_payment({}, protocol=proto, opener=opener)
             self.assertTrue(opener.calls[0][0].full_url.endswith(path), proto)
+
+    def test_verify_payment_auto_includes_protocol_field(self):
+        opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"verdict":"rejected"}'))
+        biu_verify_payment({"preimage": "00" * 32, "paymentHash": "00" * 32},
+                           protocol="auto", opener=opener)
+        req = opener.calls[0][0]
+        self.assertTrue(req.full_url.endswith("/v1/verify"))
+        sent = json.loads(req.data.decode())
+        self.assertEqual(sent["protocol"], "auto")
+        self.assertEqual(sent["preimage"], "00" * 32)
+
+    def test_verify_payment_auto_dispatches_non_x402_payloads(self):
+        # Each non-x402 sample is routed to the unified /v1/verify router with
+        # protocol=auto (server detects the protocol from these fields).
+        samples = [
+            {"preimage": "ab" * 32, "paymentHash": "ab" * 32},                 # L402
+            {"signature": "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJ",     # Solana
+             "network": SOLANA_NETWORK, "payTo": PAY_TO_SOLANA, "amount": "1000"},
+            {"network": "eip155:4217", "currency": "USD",                  # Tempo MPP
+             "recipient": PAY_TO, "amount": "1000"},
+        ]
+        for payload in samples:
+            opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"verdict":"pending"}'))
+            original = dict(payload)
+            biu_verify_payment(payload, protocol="auto", opener=opener)
+            req = opener.calls[0][0]
+            self.assertTrue(req.full_url.endswith("/v1/verify"))
+            sent = json.loads(req.data.decode())
+            self.assertEqual(sent["protocol"], "auto")
+            for k, v in original.items():
+                self.assertEqual(sent[k], v)
+            self.assertEqual(payload, original)  # caller payload not mutated
+
+    def test_verify_payment_explicit_unified_protocol(self):
+        opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"verdict":"rejected"}'))
+        biu_verify_payment({"preimage": "00" * 32}, protocol="l402-proof",
+                           opener=opener)
+        req = opener.calls[0][0]
+        self.assertTrue(req.full_url.endswith("/v1/verify"))
+        sent = json.loads(req.data.decode())
+        self.assertEqual(sent["protocol"], "l402-proof")
 
     def test_verify_payment_unknown_protocol(self):
         with self.assertRaises(BiuClientError):
@@ -617,6 +766,22 @@ class TestAgentTools(unittest.TestCase):
         params = tools["biu_prepay_check"]["schema"]["parameters"]
         self.assertEqual(params["required"], ["endpoint_url"])
         self.assertIn("endpoint_url", params["properties"])
+        self.assertIn("agent_id", params["properties"])
+        self.assertIn("erc8004_chain", params["properties"])
+
+    def test_prepay_schema_method_is_get_or_post_only(self):
+        tools = {t["name"]: t for t in create_agent_tools()}
+        params = tools["biu_prepay_check"]["schema"]["parameters"]
+        self.assertEqual(params["properties"]["method"]["enum"], ["GET", "POST"])
+        self.assertNotIn("HEAD", params["properties"]["method"]["enum"])
+
+    def test_verify_schema_lists_unified_protocols(self):
+        tools = {t["name"]: t for t in create_agent_tools()}
+        params = tools["biu_verify_payment"]["schema"]["parameters"]
+        enum = params["properties"]["protocol"]["enum"]
+        for proto in ("auto", "x402", "usdc", "solana", "mpp", "erc8183", "l402",
+                      "mpp-charge", "mpp-session", "l402-proof", "l402-invoice"):
+            self.assertIn(proto, enum)
 
     def test_verify_handler_invokes_client(self):
         opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"verdict":"settled"}'))
@@ -627,13 +792,35 @@ class TestAgentTools(unittest.TestCase):
         self.assertEqual(out["verdict"], "settled")
         self.assertTrue(opener.calls[0][0].full_url.endswith("/v1/x402/verify"))
 
+    def test_verify_handler_auto_routes_to_unified_verify(self):
+        opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"verdict":"pending"}'))
+        tools = {t["name"]: t for t in create_agent_tools(opener=opener)}
+        tools["biu_verify_payment"]["handler"](
+            protocol="auto", payload={"signature": "5VERv8NMvz"})
+        req = opener.calls[0][0]
+        self.assertTrue(req.full_url.endswith("/v1/verify"))
+        self.assertEqual(json.loads(req.data.decode())["protocol"], "auto")
+
     def test_prepay_handler_invokes_client(self):
-        opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"verdict":"safe"}'))
+        opener = _FakeOpener(_FakeResponse(200, json.dumps({
+            "ok": True, "schema": "biu-prepay-decision/v1",
+            "decision": "allow", "grade": "A", "score": 100}).encode()))
         tools = {t["name"]: t for t in create_agent_tools(opener=opener)}
         out = tools["biu_prepay_check"]["handler"](
             endpoint_url="https://seller.example.com/gate")
-        self.assertEqual(out["verdict"], "safe")
-        self.assertTrue(opener.calls[0][0].full_url.endswith("/v1/x402/audit"))
+        self.assertEqual(out["decision"], "allow")
+        req = opener.calls[0][0]
+        self.assertTrue(req.full_url.endswith("/v1/prepay/check"))
+        self.assertTrue({k.lower(): v for k, v in req.header_items()}["user-agent"]
+                        .startswith("biu-x402-python/"))
+
+    def test_prepay_handler_rejects_head(self):
+        opener = _FakeOpener(_FakeResponse(200, b"{}"))
+        tools = {t["name"]: t for t in create_agent_tools(opener=opener)}
+        with self.assertRaises(BiuMethodError):
+            tools["biu_prepay_check"]["handler"](
+                endpoint_url="https://seller.example.com/gate", method="HEAD")
+        self.assertEqual(opener.calls, [])
 
 
 if __name__ == "__main__":
