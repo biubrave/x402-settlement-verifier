@@ -41,7 +41,9 @@ PREPAY_SCHEMA: Dict[str, Any] = {
         "its x402 402 challenge and returns a biu-prepay-decision/v1 verdict "
         "(decision: allow / caution / block, grade, score, plus the underlying "
         "audit, discovery and optional ERC-8004 identity). Holds no keys, moves "
-        "no funds, stores nothing. Use before paying an untrusted x402 gate."
+        "no funds, no application-side storage (redacted operational logs "
+        "apply; see https://api.usebiu.com/privacy). Use before paying an "
+        "untrusted x402 gate."
     ),
     "parameters": {
         "type": "object",
@@ -81,9 +83,12 @@ VERIFY_SCHEMA: Dict[str, Any] = {
         "Free, read-only check that a payment really settled on chain, instead "
         "of trusting a facilitator's success flag. Routes per protocol to the "
         "matching BIU verifier endpoint; 'auto' uses the unified multi-protocol "
-        "POST /v1/verify router. Returns a verdict (settled, pending, rejected, "
-        "contradictory, unavailable) - a 'pending'/'unavailable' verdict is NOT "
-        "proof of non-payment and must not trigger a re-pay."
+        "POST /v1/verify router. On-chain protocols return a verdict (settled, "
+        "pending, rejected, contradictory, unavailable) - a 'pending'/"
+        "'unavailable' verdict is NOT proof of non-payment and must not trigger "
+        "a re-pay. L402 (l402, l402-proof, l402-invoice) is an offline BOLT11 / "
+        "preimage-vs-payment-hash check only (verdict matched/rejected): it does "
+        "NOT prove Lightning node or merchant settlement."
     ),
     "parameters": {
         "type": "object",
