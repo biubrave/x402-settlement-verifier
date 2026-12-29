@@ -209,6 +209,7 @@ def redact_evidence(result: Mapping[str, Any]) -> Dict[str, Any]:
     payee = _pick_string(
         evidence.get("to"), evidence.get("payTo"), evidence.get("recipient"),
         result.get("to"), result.get("payTo"), result.get("payeeFingerprint"),
+        result.get("payToFingerprint"),
     )
 
     verdict = result.get("verdict")
@@ -236,6 +237,8 @@ def redact_evidence(result: Mapping[str, Any]) -> Dict[str, Any]:
         block_ts = result.get("blockTimestamp")
     if block_ts is None:
         block_ts = result.get("blockDate")
+    if block_ts is None:
+        block_ts = result.get("checkedDate")
     block_date = _utc_date(block_ts)
 
     omitted: List[str] = list(REDACTED_OMITTED_FIELDS)

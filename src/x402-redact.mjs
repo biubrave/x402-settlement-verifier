@@ -160,7 +160,7 @@ export function redactEvidence(result) {
   );
   const payee = pickString(
     evidence.to, evidence.payTo, evidence.recipient,
-    result.to, result.payTo, result.payeeFingerprint
+    result.to, result.payTo, result.payeeFingerprint, result.payToFingerprint
   );
 
   const verdict = typeof result.verdict === "string" ? scrubRedactedText(result.verdict.trim()) : null;
@@ -176,7 +176,7 @@ export function redactEvidence(result) {
 
   const amount = pickScalar(evidence.amount, result.amount);
   const blockDate = utcDate(
-    evidence.blockTimestamp ?? evidence.timestamp ?? result.blockTimestamp ?? result.blockDate
+    evidence.blockTimestamp ?? evidence.timestamp ?? result.blockTimestamp ?? result.blockDate ?? result.checkedDate
   );
 
   return {

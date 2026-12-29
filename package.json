@@ -1,6 +1,6 @@
 {
   "name": "x402-settlement-verifier",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "type": "module",
   "description": "Read-only check that an x402 payment really settled as a finalized Circle USDC transfer on Base or Base Sepolia.",
   "license": "MIT",
