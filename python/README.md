@@ -14,6 +14,19 @@ pip install ./python
 PYTHONPATH=python python -c "import biu_x402; print(biu_x402.__version__)"
 ```
 
+## CLI (1-command check)
+
+Same four subcommands as the JS CLI, stdlib `argparse` only, zero network calls for `redact`.
+
+```bash
+python -m biu_x402 audit https://seller.example.com/paid --markdown   # x402 hygiene -> issue-ready table
+python -m biu_x402 prepay https://seller.example.com/paid             # decision allow/warn/block + grade/score/reasons
+python -m biu_x402 verify --tx 0x… --pay-to 0x… --amount 1000 --network eip155:84532  # share-safe summary
+python -m biu_x402 redact < result.json                               # offline: no network, no keys
+```
+
+After `pip install ./python` the same commands are available as `biu-x402`. Flags: `--method GET|POST`, `--api-base URL`, `--json` (raw envelope), `--protocol auto|x402|solana|usdc` (verify; default `auto` = unified `/v1/verify`, the only endpoint that accepts `--redact`'s `privacyMode`), `--redact`, `--agent-id ID` (prepay), `--file PATH` (redact). `verify` prints `format_redacted_summary` by default. Exit `0` = check ran, `2` = invalid input / HTTP error. HTTP 200 means the check ran, not that payment settled; `pending` / `unavailable` / `contradictory` are not proof of non-payment.
+
 ## The two unified super-tools
 
 ```python

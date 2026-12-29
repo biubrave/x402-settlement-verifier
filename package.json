@@ -37,7 +37,12 @@
     "./paystage": "./examples/paystage-receipt-evidence.mjs",
     "./redact": "./src/x402-redact.mjs"
   },
+  "bin": {
+    "x402-settlement-verifier": "./bin/biu-x402.mjs",
+    "biu-x402": "./bin/biu-x402.mjs"
+  },
   "files": [
+    "bin/",
     "src/",
     "examples/free-api-replay.mjs",
     "examples/paystage-receipt-evidence.mjs",
@@ -50,6 +55,6 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/test-x402-settlement.mjs test/test-x402-http.mjs test/test-x402-mcp-tool.mjs test/test-conformance-fixtures.mjs test/test-free-api-replay.mjs test/test-x402-guard.mjs test/test-x402-middleware.mjs test/test-x402-agent-tools.mjs test/test-x402-redact.mjs"
+    "test": "node --test test/test-x402-settlement.mjs test/test-x402-http.mjs test/test-x402-mcp-tool.mjs test/test-conformance-fixtures.mjs test/test-free-api-replay.mjs test/test-x402-guard.mjs test/test-x402-middleware.mjs test/test-x402-agent-tools.mjs test/test-x402-redact.mjs test/test-cli.mjs"
   }
 }

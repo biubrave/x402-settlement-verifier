@@ -25,6 +25,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.scripts]
+biu-x402 = "biu_x402.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/biubrave/x402-settlement-verifier#readme"
 Repository = "https://github.com/biubrave/x402-settlement-verifier"

@@ -204,6 +204,19 @@ console.log(formatRedactedSummary(result));    // ready-to-paste proof block
 
 Fingerprints are pseudonymous, not anonymous: anyone who already has the full hash can confirm a guess, so omit them too if the transfer itself should not be recognisable. Redaction says nothing about invoice/order binding or delivery.
 
+## CLI (1-command check)
+
+Zero-dependency CLI (Node 20+, also `biu-x402` after install; Python parity: `python -m biu_x402`). Free read-only API calls only; `redact` is fully offline.
+
+```bash
+npx x402-settlement-verifier audit https://seller.example.com/paid --markdown  # x402 hygiene -> issue-ready table
+npx x402-settlement-verifier prepay https://seller.example.com/paid            # decision allow/warn/block + grade/score/reasons
+npx x402-settlement-verifier verify --tx 0x… --pay-to 0x… --amount 1000 --network eip155:84532  # share-safe summary
+npx x402-settlement-verifier redact < result.json                              # offline: no network, no keys
+```
+
+Flags: `--method GET|POST`, `--api-base URL`, `--json` (raw envelope), `--protocol auto|x402|solana|usdc` (verify; default `auto` = unified `/v1/verify`), `--redact` (verify; requests a `biu-redacted-evidence/v1` envelope), `--agent-id ID` (prepay), `--file PATH` (redact). `verify` prints `formatRedactedSummary` by default — no full hash or address in terminal output. Exit `0` = check ran, `2` = invalid input / HTTP error. HTTP 200 means the check ran, not that payment settled; `pending` / `unavailable` / `contradictory` are not proof of non-payment.
+
 ## Usage
 
 ```js
