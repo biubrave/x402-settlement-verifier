@@ -300,6 +300,20 @@ if (observation.status !== "checked") {
 
 The client does not discover a missing transaction hash, correlate invoices, deduplicate fulfillment or authorize retries. An `amount-only` result does not become an authorization-bound result merely because a quote ID is retained elsewhere. Finalized checks are asynchronous (~13 minutes on Base), not a synchronous release gate. Public RPC history and rate limits may prevent a live replay; the existing conformance-fixture tests remain offline, distinct from a live API call.
 
+## Python SDK (`python/biu_x402`)
+
+For Python AI agents (LangChain, CrewAI, FastAPI, OpenAI Agents SDK, PydanticAI) a zero-dependency Python 3.10+ port lives in [`python/biu_x402`](python/README.md). Same unified model, pure standard library, no keys and no funds:
+
+```python
+from biu_x402 import biu_prepay_check, biu_verify_payment, X402SellerGuard
+
+audit = biu_prepay_check("https://seller.example.com/paid")        # free Pre-Pay Guard audit
+res = biu_verify_payment({"network": "eip155:8453", "payTo": "0x…", "amount": "1000",
+                          "transaction": "0x…"}, protocol="x402")   # free settlement check
+```
+
+It also ships the buyer-side `inspect_x402_challenge` guard, the seller-side `X402SellerGuard` / `MemoryReplayStore` replay guard, a zero-dependency ASGI middleware (`ASGIReplayGuardMiddleware`, works with FastAPI/Starlette) and `create_agent_tools()` for the two super-tools. Tests: `python3 -m unittest discover -s python/tests -v`. See [`python/README.md`](python/README.md).
+
 ## Tests
 
 No dependencies. Node 20+.
