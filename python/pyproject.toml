@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "biu-x402"
+version = "0.1.0"
+description = "Zero-dependency Python SDK for the BIU x402 settlement verifier: unified prepay-check + verify-payment super-tools and replay guard, for LangChain/CrewAI/FastAPI/OpenAI Agents/PydanticAI."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = [
+    "x402", "usdc", "base", "settlement", "verifier", "eip-3009",
+    "mcp", "ai-agents", "langchain", "crewai", "fastapi", "pydanticai",
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/biubrave/x402-settlement-verifier#readme"
+Repository = "https://github.com/biubrave/x402-settlement-verifier"
+Issues = "https://github.com/biubrave/x402-settlement-verifier/issues"
+
+[tool.setuptools]
+packages = ["biu_x402"]

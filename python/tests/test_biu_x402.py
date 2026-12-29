@@ -1,0 +1,640 @@
+"""Unit tests for biu_x402. Zero network calls, zero third-party deps.
+
+Run with:
+    python3 -m unittest discover -s python/tests -v
+(or under a 3.10+ interpreter, e.g. ``uv run --python 3.10 python -m unittest ...``)
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import threading
+import unittest
+from decimal import Decimal
+from unittest import mock
+
+# Make the package importable without installation.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_PY_DIR = os.path.dirname(_HERE)
+if _PY_DIR not in sys.path:
+    sys.path.insert(0, _PY_DIR)
+
+from biu_x402 import (  # noqa: E402
+    CIRCLE_USDC_BY_NETWORK,
+    X402GuardError,
+    biu_prepay_check,
+    biu_verify_payment,
+    build_replay_key,
+    create_agent_tools,
+    decode_payment_response_proof,
+    inspect_x402_challenge,
+    validate_outbound_url,
+)
+from biu_x402.client import BiuClientError  # noqa: E402
+from biu_x402.middleware import (  # noqa: E402
+    ASGIReplayGuardMiddleware,
+    MemoryReplayStore,
+    X402SellerGuard,
+)
+
+USDC_8453 = CIRCLE_USDC_BY_NETWORK["eip155:8453"]
+USDC_84532 = CIRCLE_USDC_BY_NETWORK["eip155:84532"]
+SOLANA_NETWORK = next(k for k in CIRCLE_USDC_BY_NETWORK if k.startswith("solana:"))
+USDC_SOLANA = CIRCLE_USDC_BY_NETWORK[SOLANA_NETWORK]
+PAY_TO = "0x" + "22" * 20
+PAY_TO_SOLANA = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+
+
+def b64(obj):
+    return base64.b64encode(json.dumps(obj).encode()).decode()
+
+
+def base_challenge(overrides=None):
+    c = {
+        "x402Version": 2,
+        "accepts": [
+            {
+                "amount": "1000",
+                "scheme": "exact",
+                "network": "eip155:8453",
+                "asset": USDC_8453,
+                "payTo": PAY_TO,
+                "maxTimeoutSeconds": 60,
+            }
+        ],
+    }
+    if overrides:
+        c.update(overrides)
+    return c
+
+
+class _FakeResponse:
+    def __init__(self, status=200, body=b"{}", headers=None):
+        self.status = status
+        self._body = body
+        self.headers = headers or {}
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _FakeOpener:
+    """Records calls and returns a canned response (or raises)."""
+
+    def __init__(self, response=None, raise_exc=None):
+        self.response = response
+        self.raise_exc = raise_exc
+        self.calls = []
+
+    def open(self, request, timeout=None):
+        self.calls.append((request, timeout))
+        if self.raise_exc is not None:
+            raise self.raise_exc
+        return self.response
+
+
+# ---------------------------------------------------------------------------
+# inspect_x402_challenge
+# ---------------------------------------------------------------------------
+
+class TestInspectChallenge(unittest.TestCase):
+    def test_valid_base_v2_header(self):
+        header = b64(base_challenge())
+        r = inspect_x402_challenge({"headers": {"PAYMENT-REQUIRED": header}}, max_amount_usd="1")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["verdict"], "allow")
+        self.assertEqual(r["selectedAccept"]["network"], "eip155:8453")
+        self.assertEqual(r["selectedAccept"]["amount"], "1000")
+        self.assertEqual(r["selectedAccept"]["x402Version"], 2)
+
+    def test_valid_v1_json_body(self):
+        c = {
+            "x402Version": 1,
+            "accepts": [{
+                "maxAmountRequired": "1000", "scheme": "exact",
+                "network": "base-sepolia", "asset": USDC_84532,
+                "payTo": PAY_TO, "maxTimeoutSeconds": 60,
+            }],
+        }
+        r = inspect_x402_challenge(c, max_amount_atomic="1000000",
+                                   allowed_networks=["eip155:84532"])
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["selectedAccept"]["x402Version"], 1)
+        self.assertEqual(r["selectedAccept"]["network"], "eip155:84532")
+
+    def test_string_json_challenge(self):
+        r = inspect_x402_challenge(json.dumps(base_challenge()), max_amount_usd="1")
+        self.assertTrue(r["ok"])
+
+    def test_missing_spend_cap_fails_closed(self):
+        r = inspect_x402_challenge(base_challenge())
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["verdict"], "block")
+        self.assertEqual(r["reason"], "MISSING_SPEND_CAP")
+
+    def test_invalid_spend_cap(self):
+        r = inspect_x402_challenge(base_challenge(), max_amount_usd="not-a-number")
+        self.assertEqual(r["reason"], "INVALID_SPEND_CAP")
+
+    def test_over_cap_blocked(self):
+        r = inspect_x402_challenge(base_challenge(), max_amount_atomic="999")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["reason"], "MAX_AMOUNT_EXCEEDED")
+
+    def test_exact_cap_allowed(self):
+        r = inspect_x402_challenge(base_challenge(), max_amount_atomic="1000")
+        self.assertTrue(r["ok"])
+
+    def test_usd_cap_decimal_no_float_drift(self):
+        # 0.001 USD -> 1000 atomic exactly (0.001 * 1e6)
+        r = inspect_x402_challenge(base_challenge(), max_amount_usd="0.001")
+        self.assertTrue(r["ok"], r)
+        r2 = inspect_x402_challenge(base_challenge(), max_amount_usd="0.000999")
+        self.assertEqual(r2["reason"], "MAX_AMOUNT_EXCEEDED")
+
+    def test_spoofed_token_blocked(self):
+        c = base_challenge()
+        c["accepts"][0]["asset"] = "0x" + "99" * 20
+        r = inspect_x402_challenge(c, max_amount_usd="1")
+        self.assertEqual(r["reason"], "UNSUPPORTED_ASSET")
+
+    def test_zero_pay_to_blocked(self):
+        c = base_challenge()
+        c["accepts"][0]["payTo"] = "0x" + "00" * 20
+        r = inspect_x402_challenge(c, max_amount_usd="1")
+        self.assertEqual(r["reason"], "INVALID_PAY_TO")
+
+    def test_blocked_pay_to(self):
+        r = inspect_x402_challenge(base_challenge(), max_amount_usd="1",
+                                   blocked_pay_to=[PAY_TO])
+        self.assertEqual(r["reason"], "BLOCKED_PAY_TO")
+
+    def test_allowed_pay_to_not_on_list(self):
+        r = inspect_x402_challenge(base_challenge(), max_amount_usd="1",
+                                   allowed_pay_to=["0x" + "33" * 20])
+        self.assertEqual(r["reason"], "PAY_TO_NOT_ALLOWED")
+
+    def test_network_not_allowed_by_default(self):
+        c = base_challenge()
+        c["accepts"][0]["network"] = "eip155:1"
+        c["accepts"][0]["asset"] = CIRCLE_USDC_BY_NETWORK["eip155:1"]
+        r = inspect_x402_challenge(c, max_amount_usd="1")
+        self.assertEqual(r["reason"], "UNSUPPORTED_NETWORK")
+
+    def test_network_opt_in(self):
+        c = base_challenge()
+        c["accepts"][0]["network"] = "eip155:42161"
+        c["accepts"][0]["asset"] = CIRCLE_USDC_BY_NETWORK["eip155:42161"]
+        r = inspect_x402_challenge(c, max_amount_usd="1",
+                                   allowed_networks=["eip155:8453", "eip155:42161"])
+        self.assertTrue(r["ok"])
+
+    def test_solana_opt_in_valid(self):
+        c = base_challenge()
+        c["accepts"][0]["network"] = SOLANA_NETWORK
+        c["accepts"][0]["asset"] = USDC_SOLANA
+        c["accepts"][0]["payTo"] = PAY_TO_SOLANA
+        r = inspect_x402_challenge(c, max_amount_usd="1",
+                                   allowed_networks=["eip155:8453", SOLANA_NETWORK])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["selectedAccept"]["payTo"], PAY_TO_SOLANA)
+
+    def test_solana_bad_pay_to_rejected(self):
+        c = base_challenge()
+        c["accepts"][0]["network"] = SOLANA_NETWORK
+        c["accepts"][0]["asset"] = USDC_SOLANA
+        c["accepts"][0]["payTo"] = "11111111111111111111111111111111"  # zero key
+        r = inspect_x402_challenge(c, max_amount_usd="1",
+                                   allowed_networks=["eip155:8453", SOLANA_NETWORK])
+        self.assertEqual(r["reason"], "INVALID_PAY_TO")
+
+    def test_scheme_unsupported(self):
+        c = base_challenge()
+        c["accepts"][0]["scheme"] = "upto"
+        r = inspect_x402_challenge(c, max_amount_usd="1")
+        self.assertEqual(r["reason"], "UNSUPPORTED_SCHEME")
+
+    def test_timeout_exceeded(self):
+        c = base_challenge()
+        c["accepts"][0]["maxTimeoutSeconds"] = 9999
+        r = inspect_x402_challenge(c, max_amount_usd="1")
+        self.assertEqual(r["reason"], "TIMEOUT_EXCEEDED")
+
+    def test_invalid_timeout(self):
+        c = base_challenge()
+        c["accepts"][0]["maxTimeoutSeconds"] = 0
+        r = inspect_x402_challenge(c, max_amount_usd="1")
+        self.assertEqual(r["reason"], "INVALID_TIMEOUT")
+
+    def test_empty_accepts(self):
+        r = inspect_x402_challenge({"x402Version": 2, "accepts": []}, max_amount_usd="1")
+        self.assertEqual(r["reason"], "EMPTY_ACCEPTS")
+
+    def test_multiple_accepts_picks_cheapest(self):
+        c = base_challenge()
+        c["accepts"].append({
+            "amount": "500", "scheme": "exact", "network": "eip155:8453",
+            "asset": USDC_8453, "payTo": PAY_TO, "maxTimeoutSeconds": 60,
+        })
+        r = inspect_x402_challenge(c, max_amount_usd="1")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["selectedAccept"]["amount"], "500")
+
+
+# ---------------------------------------------------------------------------
+# validate_outbound_url (anti-SSRF)
+# ---------------------------------------------------------------------------
+
+class TestValidateUrl(unittest.TestCase):
+    def test_valid_https(self):
+        self.assertEqual(validate_outbound_url("https://example.com/paid?a=1"),
+                         "https://example.com/paid?a=1")
+
+    def test_blocks_http_non_localhost(self):
+        self.assertIsNone(validate_outbound_url("http://example.com/paid"))
+
+    def test_allows_http_localhost_when_opted(self):
+        self.assertIsNotNone(validate_outbound_url("http://localhost:8000/x",
+                                                   allow_http_localhost=True))
+        self.assertIsNotNone(validate_outbound_url("http://127.0.0.1:8000/x",
+                                                   allow_http_localhost=True))
+
+    def test_loopback_ip_blocked_without_optin(self):
+        self.assertIsNone(validate_outbound_url("http://127.0.0.1:8000/x"))
+        self.assertIsNone(validate_outbound_url("https://127.0.0.1:8000/x"))
+
+    def test_blocks_credentials(self):
+        self.assertIsNone(validate_outbound_url("https://user:pass@example.com/x"))
+
+    def test_blocks_ip_literals(self):
+        for u in ("https://127.0.0.1/x", "https://10.0.0.1/x",
+                  "https://169.254.169.254/latest", "https://[::1]/x",
+                  "https://192.168.1.1/x"):
+            self.assertIsNone(validate_outbound_url(u), u)
+
+    def test_blocks_numeric_ip_encodings(self):
+        for u in ("https://2130706433/x", "https://0x7f000001/x",
+                  "https://0177.0.0.1/x"):
+            self.assertIsNone(validate_outbound_url(u), u)
+
+    def test_blocks_internal_hosts(self):
+        for u in ("https://foo.local/x", "https://svc.internal/x",
+                  "https://metadata.google.internal/x"):
+            self.assertIsNone(validate_outbound_url(u), u)
+
+    def test_blocks_other_schemes(self):
+        for u in ("ftp://example.com/x", "file:///etc/passwd", "javascript:alert(1)"):
+            self.assertIsNone(validate_outbound_url(u), u)
+
+    def test_blocks_empty_host(self):
+        self.assertIsNone(validate_outbound_url("https:///x"))
+        self.assertIsNone(validate_outbound_url("not a url"))
+
+
+# ---------------------------------------------------------------------------
+# client: biu_prepay_check / biu_verify_payment (mocked opener)
+# ---------------------------------------------------------------------------
+
+class TestClient(unittest.TestCase):
+    def test_prepay_check_ok(self):
+        opener = _FakeOpener(_FakeResponse(200, json.dumps(
+            {"ok": True, "verdict": "safe", "schema": "biu-x402-audit/v1"}).encode()))
+        out = biu_prepay_check("https://seller.example.com/gate", opener=opener)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["verdict"], "safe")
+        req, _ = opener.calls[0]
+        self.assertTrue(req.full_url.endswith("/v1/x402/audit"))
+        sent = json.loads(req.data.decode())
+        self.assertEqual(sent["endpointUrl"], "https://seller.example.com/gate")
+        self.assertEqual(sent["method"], "POST")
+
+    def test_prepay_check_unsafe_url_rejected(self):
+        opener = _FakeOpener(_FakeResponse(200, b"{}"))
+        with self.assertRaises(BiuClientError):
+            biu_prepay_check("http://169.254.169.254/latest", opener=opener)
+        self.assertEqual(opener.calls, [])
+
+    def test_prepay_check_non_200_fails_closed(self):
+        opener = _FakeOpener(_FakeResponse(503, b'{"ok":false,"reason":"rpc"}'))
+        with self.assertRaises(BiuClientError):
+            biu_prepay_check("https://seller.example.com/gate", opener=opener)
+
+    def test_prepay_check_malformed_json_fails_closed(self):
+        opener = _FakeOpener(_FakeResponse(200, b"<html>not json"))
+        with self.assertRaises(BiuClientError):
+            biu_prepay_check("https://seller.example.com/gate", opener=opener)
+
+    def test_prepay_check_network_error_fails_closed(self):
+        import urllib.error
+        opener = _FakeOpener(raise_exc=urllib.error.URLError("boom"))
+        with self.assertRaises(BiuClientError):
+            biu_prepay_check("https://seller.example.com/gate", opener=opener)
+
+    def test_verify_payment_x402_ok(self):
+        body = {"ok": True, "verdict": "settled", "boundBy": "tx"}
+        opener = _FakeOpener(_FakeResponse(200, json.dumps(body).encode()))
+        out = biu_verify_payment(
+            {"network": "eip155:8453", "payTo": PAY_TO, "amount": "1000",
+             "transaction": "0x" + "aa" * 32},
+            protocol="x402", opener=opener)
+        self.assertEqual(out["verdict"], "settled")
+        self.assertTrue(opener.calls[0][0].full_url.endswith("/v1/x402/verify"))
+
+    def test_verify_payment_protocol_routing(self):
+        for proto, path in [
+            ("usdc", "/v1/usdc/verify"), ("solana", "/v1/solana/verify"),
+            ("mpp", "/v1/mpp/verify"), ("erc8183", "/v1/erc8183/verify"),
+            ("l402", "/v1/l402/verify"), ("auto", "/v1/x402/verify"),
+        ]:
+            opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"verdict":"pending"}'))
+            biu_verify_payment({}, protocol=proto, opener=opener)
+            self.assertTrue(opener.calls[0][0].full_url.endswith(path), proto)
+
+    def test_verify_payment_unknown_protocol(self):
+        with self.assertRaises(BiuClientError):
+            biu_verify_payment({}, protocol="bogus", opener=_FakeOpener())
+
+    def test_verify_payment_non_200_fails_closed(self):
+        opener = _FakeOpener(_FakeResponse(503, b'{"ok":false}'))
+        with self.assertRaises(BiuClientError):
+            biu_verify_payment({}, protocol="x402", opener=opener)
+
+    def test_verify_payment_malformed_json(self):
+        opener = _FakeOpener(_FakeResponse(200, b"not json"))
+        with self.assertRaises(BiuClientError):
+            biu_verify_payment({}, protocol="x402", opener=opener)
+
+
+# ---------------------------------------------------------------------------
+# MemoryReplayStore + X402SellerGuard
+# ---------------------------------------------------------------------------
+
+class TestReplayStore(unittest.TestCase):
+    def test_claim_release_has(self):
+        s = MemoryReplayStore()
+        self.assertTrue(s.claim("k1")["claimed"])
+        self.assertFalse(s.claim("k1")["claimed"])
+        self.assertTrue(s.has("k1"))
+        s.release("k1")
+        self.assertFalse(s.has("k1"))
+        self.assertTrue(s.claim("k1")["claimed"])
+
+    def test_ttl_expiry(self):
+        s = MemoryReplayStore(ttl_seconds=1)
+        self.assertTrue(s.claim("k")["claimed"])
+        with mock.patch("biu_x402.middleware.time.time", return_value=1e12):
+            self.assertFalse(s.has("k"))
+
+    def test_bounded_eviction(self):
+        s = MemoryReplayStore(max_entries=3)
+        for i in range(5):
+            s.claim(f"k{i}")
+        self.assertLessEqual(len(s), 3)
+
+    def test_concurrent_claim_only_one_wins(self):
+        s = MemoryReplayStore()
+        results = []
+        barrier = threading.Barrier(16)
+
+        def worker():
+            barrier.wait()
+            results.append(s.claim("same-key")["claimed"])
+
+        threads = [threading.Thread(target=worker) for _ in range(16)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sum(1 for r in results if r), 1)
+        self.assertEqual(len(results), 16)
+
+
+class TestSellerGuard(unittest.TestCase):
+    def _settled_verifier(self, **override):
+        def verify(inp):
+            base = {
+                "verdict": "settled", "boundBy": "tx",
+                "evidence": {"transaction": "0x" + "11" * 32, "from": PAY_TO,
+                             "logIndex": 0, "amount": "1000"},
+            }
+            base.update(override)
+            return base
+        return verify
+
+    def test_settled_then_replayed(self):
+        g = X402SellerGuard("eip155:8453", PAY_TO, "1000",
+                            verify=self._settled_verifier())
+        r1 = g.guard({"transaction": "0x" + "11" * 32})
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["http_status"], 200)
+        r2 = g.guard({"transaction": "0x" + "11" * 32})
+        self.assertFalse(r2["ok"])
+        self.assertEqual(r2["verdict"], "replayed")
+        self.assertEqual(r2["http_status"], 409)
+
+    def test_non_settled_does_not_burn_key(self):
+        verdicts = iter([
+            {"verdict": "pending", "reason": "wait"},
+            {"verdict": "settled", "boundBy": "tx",
+             "evidence": {"transaction": "0x" + "22" * 32, "logIndex": 1}},
+        ])
+
+        def verify(inp):
+            return next(verdicts)
+
+        g = X402SellerGuard("eip155:8453", PAY_TO, "1000", verify=verify)
+        r1 = g.guard({"transaction": "0x" + "22" * 32})
+        self.assertFalse(r1["ok"])
+        self.assertEqual(r1["verdict"], "pending")
+        self.assertEqual(r1["http_status"], 503)
+        # The pending verdict must not have claimed the key.
+        r2 = g.guard({"transaction": "0x" + "22" * 32})
+        self.assertTrue(r2["ok"], r2)
+
+    def test_rejected_gives_402(self):
+        g = X402SellerGuard("eip155:8453", PAY_TO, "1000",
+                            verify=lambda inp: {"verdict": "rejected"})
+        r = g.guard({})
+        self.assertEqual(r["http_status"], 402)
+        self.assertEqual(r["verdict"], "rejected")
+
+    def test_verifier_exception_gives_unavailable(self):
+        def verify(inp):
+            raise RuntimeError("rpc down")
+        g = X402SellerGuard("eip155:8453", PAY_TO, "1000", verify=verify)
+        r = g.guard({})
+        self.assertEqual(r["verdict"], "unavailable")
+        self.assertEqual(r["http_status"], 503)
+
+    def test_authorization_replay_key(self):
+        verifier = lambda inp: {
+            "verdict": "settled", "boundBy": "authorization",
+            "authorizationNonce": "0x" + "ab" * 32,
+            "evidence": {"from": PAY_TO, "transaction": "0x" + "33" * 32},
+        }
+        g = X402SellerGuard("eip155:8453", PAY_TO, "1000", verify=verifier)
+        r = g.guard({})
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["boundBy"], "authorization")
+        expected = build_replay_key(
+            network="eip155:8453", boundBy="authorization",
+            authorizationNonce="0x" + "ab" * 32, payer=PAY_TO)
+        self.assertEqual(r["key"], expected)
+
+    def test_requires_terms(self):
+        with self.assertRaises(ValueError):
+            X402SellerGuard("", PAY_TO, "1000")
+
+    def test_build_replay_key(self):
+        self.assertEqual(
+            build_replay_key(network="eip155:8453", boundBy="tx",
+                             transaction="0xAA", logIndex=2),
+            "tx:eip155:8453:0xaa:2")
+        self.assertEqual(
+            build_replay_key(network="eip155:8453", boundBy="authorization",
+                             authorizationNonce="0xAB", payer="0xCC"),
+            "authorization:eip155:8453:0xcc:0xab")
+        self.assertIsNone(build_replay_key(network="eip155:8453", boundBy="tx"))
+
+
+class TestDecodeProof(unittest.TestCase):
+    def test_decode_payment_response_proof(self):
+        raw = b64({"transaction": "0x" + "aa" * 32, "network": "eip155:8453",
+                   "payer": PAY_TO})
+        proof = decode_payment_response_proof(raw)
+        self.assertEqual(proof["transaction"], "0x" + "aa" * 32)
+        self.assertEqual(proof["payer"], PAY_TO)
+
+    def test_decode_bad_proof(self):
+        self.assertIsNone(decode_payment_response_proof("!!!not base64!!!"))
+        self.assertIsNone(decode_payment_response_proof(None))
+
+
+# ---------------------------------------------------------------------------
+# ASGI middleware (no FastAPI/Starlette import)
+# ---------------------------------------------------------------------------
+
+class TestASGIMiddleware(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, middleware_builder, headers):
+        """Build the middleware from a builder callable and drive one request."""
+        sent = []
+        called = {"app": False}
+
+        async def app(scope, receive, send):
+            called["app"] = True
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"text/plain")]})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http", "method": "POST", "path": "/paid",
+            "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        }
+        middleware = middleware_builder(app)
+        await middleware(scope, receive, send)
+        return sent, called, scope
+
+    async def test_settled_passes_to_app(self):
+        used = {}
+
+        def verify(inp):
+            used["inp"] = inp
+            return {"verdict": "settled", "boundBy": "tx",
+                    "evidence": {"transaction": "0x" + "44" * 32, "logIndex": 0}}
+
+        make = lambda app: ASGIReplayGuardMiddleware(
+            app, network="eip155:8453", payTo=PAY_TO, amount="1000", verifier=verify)
+        headers = {"PAYMENT-RESPONSE": b64({"transaction": "0x" + "44" * 32})}
+        sent, called, scope = await self._run(make, headers)
+        self.assertTrue(called["app"])
+        self.assertEqual(sent[0]["status"], 200)
+        self.assertIn("x402Evidence", scope)
+
+    async def test_replayed_returns_409_without_app(self):
+        def verify(inp):
+            return {"verdict": "settled", "boundBy": "tx",
+                    "evidence": {"transaction": "0x" + "55" * 32, "logIndex": 0}}
+
+        # A shared guard (and thus a shared replay store) across both requests.
+        guard = X402SellerGuard("eip155:8453", PAY_TO, "1000", verify=verify)
+        make = lambda app: ASGIReplayGuardMiddleware(
+            app, network="eip155:8453", payTo=PAY_TO, amount="1000", guard=guard)
+        headers = {"PAYMENT-RESPONSE": b64({"transaction": "0x" + "55" * 32})}
+        sent, called, _ = await self._run(make, headers)  # first wins
+        self.assertTrue(called["app"])
+        sent2, called2, _ = await self._run(make, headers)  # second replayed
+        self.assertFalse(called2["app"])
+        self.assertEqual(sent2[0]["status"], 409)
+
+    async def test_rejected_returns_402(self):
+        make = lambda app: ASGIReplayGuardMiddleware(
+            app, network="eip155:8453", payTo=PAY_TO, amount="1000",
+            verifier=lambda inp: {"verdict": "rejected"})
+        sent, called, _ = await self._run(make, {})
+        self.assertFalse(called["app"])
+        self.assertEqual(sent[0]["status"], 402)
+
+    async def test_pending_returns_503(self):
+        make = lambda app: ASGIReplayGuardMiddleware(
+            app, network="eip155:8453", payTo=PAY_TO, amount="1000",
+            verifier=lambda inp: {"verdict": "pending"})
+        sent, called, _ = await self._run(make, {})
+        self.assertFalse(called["app"])
+        self.assertEqual(sent[0]["status"], 503)
+
+
+# ---------------------------------------------------------------------------
+# create_agent_tools
+# ---------------------------------------------------------------------------
+
+class TestAgentTools(unittest.TestCase):
+    def test_two_super_tools(self):
+        tools = create_agent_tools()
+        names = [t["name"] for t in tools]
+        self.assertEqual(names, ["biu_prepay_check", "biu_verify_payment"])
+        for t in tools:
+            self.assertIsInstance(t["description"], str)
+            self.assertIn("parameters", t["schema"])
+            self.assertTrue(callable(t["handler"]))
+
+    def test_prepay_schema_requires_endpoint(self):
+        tools = {t["name"]: t for t in create_agent_tools()}
+        params = tools["biu_prepay_check"]["schema"]["parameters"]
+        self.assertEqual(params["required"], ["endpoint_url"])
+        self.assertIn("endpoint_url", params["properties"])
+
+    def test_verify_handler_invokes_client(self):
+        opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"verdict":"settled"}'))
+        tools = {t["name"]: t for t in create_agent_tools(opener=opener)}
+        out = tools["biu_verify_payment"]["handler"](
+            protocol="x402", payload={"network": "eip155:8453", "payTo": PAY_TO,
+                                      "amount": "1000"})
+        self.assertEqual(out["verdict"], "settled")
+        self.assertTrue(opener.calls[0][0].full_url.endswith("/v1/x402/verify"))
+
+    def test_prepay_handler_invokes_client(self):
+        opener = _FakeOpener(_FakeResponse(200, b'{"ok":true,"verdict":"safe"}'))
+        tools = {t["name"]: t for t in create_agent_tools(opener=opener)}
+        out = tools["biu_prepay_check"]["handler"](
+            endpoint_url="https://seller.example.com/gate")
+        self.assertEqual(out["verdict"], "safe")
+        self.assertTrue(opener.calls[0][0].full_url.endswith("/v1/x402/audit"))
+
+
+if __name__ == "__main__":
+    unittest.main()
