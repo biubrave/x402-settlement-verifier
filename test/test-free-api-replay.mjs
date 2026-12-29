@@ -3,6 +3,15 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { FREE_ENDPOINT, SEPOLIA_SAMPLE, verifyViaFreeApi, runReplay } from "../examples/free-api-replay.mjs";
 
+const CANONICAL_FREE_ENDPOINT = "https://api.usebiu.com/v1/x402/verify";
+
+test("standalone and package replay entry points default to the official free verification API", async () => {
+  assert.equal(FREE_ENDPOINT, CANONICAL_FREE_ENDPOINT);
+  const packaged = await import("x402-settlement-verifier/replay");
+  assert.equal(packaged.FREE_ENDPOINT, CANONICAL_FREE_ENDPOINT);
+  assert.equal(packaged.verifyViaFreeApi, verifyViaFreeApi);
+});
+
 const envelope = (verdict, extra = {}) => ({
   ok: true, schema: "biu-x402-settlement/v1", readOnly: true,
   fundsMoved: false, stored: false, verdict,
@@ -33,7 +42,8 @@ test("sample matches the existing public authorization fixture; flat HTTP input"
 test("replay is exactly two serial requests with only amount +1 and writes original results", async () => {
   const requests = [], outputs = [];
   let active = false;
-  const matched = await runReplay({ fetcher: async (_url, options) => {
+  const matched = await runReplay({ fetcher: async (url, options) => {
+    assert.equal(url, CANONICAL_FREE_ENDPOINT);
     assert.equal(active, false);
     active = true;
     const request = JSON.parse(options.body);
@@ -47,6 +57,7 @@ test("replay is exactly two serial requests with only amount +1 and writes origi
   assert.deepEqual(outputs.map(o => [o.case, o.matched, o.result.verdict]), [
     ["exact-amount", true, "settled"], ["amount-plus-one", true, "rejected"],
   ]);
+  assert(outputs.every(o => o.endpoint === CANONICAL_FREE_ENDPOINT));
   assert.equal(outputs[1].result.boundBy, undefined);
 });
 

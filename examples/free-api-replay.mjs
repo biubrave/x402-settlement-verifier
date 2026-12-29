@@ -2,7 +2,7 @@
 // Run: node examples/free-api-replay.mjs
 import { pathToFileURL } from "node:url";
 
-export const FREE_ENDPOINT = "https://api.444.loc.cc/v1/x402/verify";
+export const FREE_ENDPOINT = "https://api.usebiu.com/v1/x402/verify";
 
 // Public historical Base Sepolia fixture; NOT a new payment or a customer order.
 // Source: fixtures/conformance-v0.1.0.json, bound-by-authorization case.
