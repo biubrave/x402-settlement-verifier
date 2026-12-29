@@ -6,6 +6,56 @@ An x402 facilitator tells the seller "verified" or "settled"; a merchant that re
 
 This tool answers one question instead: **is there a finalized Circle USDC transfer on Base or Base Sepolia that matches what the seller expected?** It does not hold keys, connect wallets, move funds, act as a facilitator or store requests.
 
+## 1-Line Buyer Protection (`guardX402Fetch`)
+
+The #1 high-demand buyer-side safeguard for an x402 agent: **don't let an untrusted 402 challenge reach your signing wallet unless it is safe.** Wrap any standard fetch (or an `@x402/fetch` payment client) in one line and the guard inspects every 402 challenge *before* the buyer signs — blocking wallet drain, spoofed-USDC traps, SSRF callbacks and over-priced gates.
+
+Zero external dependencies, pure ESM, runs in Node >= 20 and Cloudflare Workers.
+
+```js
+import { guardX402Fetch, X402GuardError } from "./src/x402-guard.mjs";
+
+// Spend caps are MANDATORY — the guard fails CLOSED without one, so an agent
+// can never run uncapped. Cap in USDC atomic units (6 decimals) …
+const fetchGuard = guardX402Fetch(fetch, {
+  maxAmountAtomic: "1000000",   // hard cap: $1.00 of USDC, no exceptions
+  // … or as a USD float, converted with string decimal shifting (no drift):
+  // maxAmountUsd: 1.0,
+});
+
+// … then just swap your fetch calls. A safe 402 passes through for payment.
+try {
+  const res = await fetchGuard("https://gate.example.com/paid-content", {
+    headers: { accept: "application/x-402+json" },
+  });
+  if (res.status === 402) { /* safe — proceed to pay */ }
+} catch (err) {
+  if (err instanceof X402GuardError) {
+    console.warn("guard blocked:", err.code, err.details); // e.g. UNSUPPORTED_ASSET
+  } else {
+    throw err;
+  }
+}
+```
+
+What it checks, fail-closed, before your wallet ever signs:
+
+- **No cap = no payment.** `inspectX402Challenge` blocks with `MISSING_SPEND_CAP` unless you set `maxAmountAtomic` (BigInt / numeric string) or `maxAmountUsd` (converted safely to 6-decimal USDC atomic units, no float drift).
+- **Only real Circle USDC.** Address is matched exactly per network (`CIRCLE_USDC_BY_NETWORK`: Base `eip155:8453`, Base Sepolia `eip155:84532`, plus `base` / `base-sepolia` aliases). Spoofed or look-alike tokens are `UNSUPPORTED_ASSET`.
+- **Known recipient or none.** Valid 42-char EVM `payTo`, never the zero address, checked against `blockedPayTo` and optional `allowedPayTo`.
+- **Exact scheme, Base only, bounded amount & timeout.** `scheme === "exact"`, allowed networks (default `["eip155:8453"]`), a hard `maxTimeoutSeconds` bound (default 600 s), and zero/negative/NaN amounts are rejected.
+- **No SSRF / exfil.** Blocks non-HTTPS URLs (unless `allowHttpLocalhost: true` for local tests) and loopback, RFC1918, link-local/cloud-metadata (`169.254.169.254`), `.internal` and `.local` hosts (also blocks hex/decimal-encoded 127.0.0.1, which `new URL` normalizes).
+
+Failed assumptions block with structured `{ code, message, details }` via `X402GuardError` (`err.verdict === "block"`); `policy.onBlocked?.(result, ctx)` gets the same result for observability but can never turn a block into an allow. Optional `policy.prepayAuditUrl` (e.g. a `POST /v1/x402/audit` or Pre-Pay Guard‑style `POST /v1/prepay-check` endpoint) runs a server-side reputation/OFAC check on the approved challenge and blocks (`PREPAY_AUDIT_BLOCKED`) or fails closed (`PREPAY_AUDIT_UNAVAILABLE`) unless you opt out with `prepayAuditFailClosed: false`. The audit body never contains wallet keys or private data. Use it alone or inspect a challenge directly:
+
+```js
+import { inspectX402Challenge } from "./src/x402-guard.mjs";
+const check = await inspectX402Challenge(their402Response, { maxAmountUsd: 5.0 });
+// { safe, verdict: "allow" | "block", reason, findings, selectedAccept, riskLevel }
+```
+
+This guard is read-only: it never holds keys, connects a wallet, or moves funds. DNS rebinding and HTTP redirects are residual limitations of any hostname-based URL check — pin hosts you trust. It blocks the *signing of an unsafe challenge*; it is not a replacement for the verifier's post-payment settlement check.
+
 ## Status
 
 Staging, read-only, no SLA, not audited. Not a production or mainnet payment component.
