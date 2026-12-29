@@ -6,6 +6,32 @@ An x402 facilitator tells the seller "verified" or "settled"; a merchant that re
 
 This tool answers one question instead: **is there a finalized Circle USDC transfer on Base or Base Sepolia that matches what the seller expected?** It does not hold keys, connect wallets, move funds, act as a facilitator or store requests.
 
+## Agent framework tools (`x402-settlement-verifier/agent-tools`)
+
+Drop BIU's two read-only checks into any agent as tools: `verify_x402_settlement` (did the payment really settle?) and `inspect_x402_challenge` (is this 402 safe to sign, under my cap?). Zero dependencies: you pass in your framework's own helper. Runs locally against public RPC, no API key, no BIU server, no wallet access.
+
+```js
+// Vercel AI SDK
+import { tool, jsonSchema } from "ai";
+import { toVercelAiTools } from "x402-settlement-verifier/agent-tools";
+const tools = toVercelAiTools({ tool, jsonSchema });
+
+// LangChain JS
+import { tool as lcTool } from "@langchain/core/tools";
+import { toLangChainTools } from "x402-settlement-verifier/agent-tools";
+const lcTools = toLangChainTools({ tool: lcTool });
+
+// Coinbase AgentKit
+import { customActionProvider } from "@coinbase/agentkit";
+import { z } from "zod";
+import { toAgentKitActionProvider } from "x402-settlement-verifier/agent-tools";
+const biu = toAgentKitActionProvider({ customActionProvider, z });
+
+// OpenAI function calling (Chat Completions / Responses)
+import { toOpenAITools } from "x402-settlement-verifier/agent-tools";
+const { tools: openaiTools, call } = toOpenAITools();
+```
+
 ## 1-Line Buyer Protection (`guardX402Fetch`)
 
 The #1 high-demand buyer-side safeguard for an x402 agent: **don't let an untrusted 402 challenge reach your signing wallet unless it is safe.** Wrap any standard fetch (or an `@x402/fetch` payment client) in one line and the guard inspects every 402 challenge *before* the buyer signs — blocking wallet drain, spoofed-USDC traps, SSRF callbacks and over-priced gates.

@@ -12,7 +12,11 @@
     "verifier",
     "eip-3009",
     "mcp",
-    "ai-agents"
+    "ai-agents",
+    "agent-tools",
+    "vercel-ai-sdk",
+    "langchain",
+    "agentkit"
   ],
   "homepage": "https://github.com/biubrave/x402-settlement-verifier#readme",
   "repository": {
@@ -28,6 +32,7 @@
     "./mcp": "./src/x402-mcp-tool.mjs",
     "./guard": "./src/x402-guard.mjs",
     "./middleware": "./src/x402-middleware.mjs",
+    "./agent-tools": "./src/x402-agent-tools.mjs",
     "./replay": "./examples/free-api-replay.mjs",
     "./paystage": "./examples/paystage-receipt-evidence.mjs"
   },
@@ -44,6 +49,6 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/test-x402-settlement.mjs test/test-x402-http.mjs test/test-x402-mcp-tool.mjs test/test-conformance-fixtures.mjs test/test-free-api-replay.mjs test/test-x402-guard.mjs test/test-x402-middleware.mjs"
+    "test": "node --test test/test-x402-settlement.mjs test/test-x402-http.mjs test/test-x402-mcp-tool.mjs test/test-conformance-fixtures.mjs test/test-free-api-replay.mjs test/test-x402-guard.mjs test/test-x402-middleware.mjs test/test-x402-agent-tools.mjs"
   }
 }
