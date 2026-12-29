@@ -125,7 +125,7 @@ Node 20+, no dependencies or installation:
 node examples/free-api-replay.mjs
 ```
 
-[`examples/free-api-replay.mjs`](examples/free-api-replay.mjs) is standalone: save that file and run it from any directory. It makes exactly two serial POST requests to the **free** endpoint, using the existing public Base Sepolia fixture with its authorization nonce. Only the second request's expected amount changes (`1000` → `1001` atomic USDC). Expected output fields, not fabricated live responses:
+[`examples/free-api-replay.mjs`](examples/free-api-replay.mjs) on `main` is standalone: save that file and run it from any directory. Use this current script rather than an older release archive, which may still target the previous host. It makes exactly two serial POST requests to the **free** `https://api.usebiu.com/v1/x402/verify` endpoint, using the existing public Base Sepolia fixture with its authorization nonce. Only the second request's expected amount changes (`1000` → `1001` atomic USDC). Expected output fields, not fabricated live responses:
 
 ```text
 case=exact-amount     httpStatus=200 status=checked verdict=settled  boundBy=authorization matched=true
