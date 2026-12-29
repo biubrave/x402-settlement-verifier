@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import sys
+import tempfile
 import threading
 import unittest
 from decimal import Decimal
@@ -1037,6 +1038,196 @@ class TestRedactEvidence(unittest.TestCase):
         for bad in (None, "x", 42, []):
             with self.assertRaises(TypeError):
                 redact_evidence(bad)
+
+
+# ---------------------------------------------------------------------------
+# CLI (biu_x402.cli): all offline/mocked, zero live network calls
+# ---------------------------------------------------------------------------
+import io  # noqa: E402
+
+from biu_x402 import cli  # noqa: E402
+
+
+class TestCli(unittest.TestCase):
+    AUDIT = {
+        "ok": True, "schema": "biu-x402-audit/v1",
+        "endpointUrl": "https://seller.example.com/paid", "method": "POST",
+        "checkedAt": "2026-12-29T16:56:22.539Z", "reachable": True,
+        "probe": {"httpStatus": 402}, "grade": "A", "score": 100,
+        "verdict": "good", "summary": "solid x402 hygiene",
+        "recommendations": ["Run a paid Pre-Pay Guard deep check."],
+        "findings": [
+            {"id": "http-402", "severity": "pass", "message": "Returned HTTP 402 cleanly.", "fix": "Nothing to fix."},
+            {"id": "well-known-x402", "severity": "warn", "message": "Missing manifest.", "fix": "Publish the manifest."},
+        ],
+    }
+    PREPAY = {
+        "ok": True, "schema": "biu-prepay-decision/v1", "decision": "block",
+        "grade": "F", "score": 14, "summary": "Do not pay yet.",
+        "readOnly": True, "fundsMoved": False, "stored": False,
+        "audit": {"verdict": "risky",
+                  "findings": [{"id": "http-402", "severity": "fail", "message": "Expected 402."}],
+                  "recommendations": ["Fix the failed checks."]},
+    }
+    VERIFY = {
+        "ok": True, "schema": "biu-x402-settlement/v1", "readOnly": True,
+        "fundsMoved": False, "stored": False, "network": "eip155:84532",
+        "transaction": "0x" + "ab" * 32, "verdict": "settled",
+        "reason": "Finalized Circle USDC transfer matches the expected payment.",
+        "boundBy": "uncertain",
+        "evidence": {"transaction": "0x" + "ab" * 32, "from": "0x" + "11" * 20,
+                     "to": "0x" + "22" * 20, "amount": "1000", "blockTimestamp": "1798182776",
+                     "providers": ["https://a", "https://b"]},
+    }
+
+    def _run(self, argv, *, call=None, stdin=""):
+        """Invoke cli.main with BiuClient functions patched; returns (code, out, err)."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(cli, "biu_audit_x402", call or self._fail), \
+             mock.patch.object(cli, "biu_prepay_check", call or self._fail), \
+             mock.patch.object(cli, "biu_verify_payment", call or self._fail), \
+             mock.patch.object(sys, "stdin", io.StringIO(stdin)), \
+             mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+            code = cli.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    @staticmethod
+    def _fail(*a, **k):
+        raise AssertionError("unexpected API call")
+
+    def test_version_flag(self):
+        with mock.patch.object(sys, "stdout", io.StringIO()) as out:
+            with self.assertRaises(SystemExit) as cm:
+                cli.main(["--version"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn("0.1.0", out.getvalue())
+
+    def test_no_command_prints_help(self):
+        code, out, _ = self._run([])
+        self.assertEqual(code, 0)
+        self.assertIn("biu-x402", out)
+
+    def test_audit_delegates_and_formats(self):
+        calls = []
+
+        def fake(url, **kw):
+            calls.append((url, kw))
+            return self.AUDIT
+
+        code, out, _ = self._run(["audit", "https://seller.example.com/paid", "--method", "get"], call=fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[0][0], "https://seller.example.com/paid")
+        self.assertEqual(calls[0][1]["method"], "GET")
+        self.assertIn("good (grade A, 100/100)", out)
+        self.assertIn("[warn] well-known-x402", out)
+        self.assertIn("fix: Publish the manifest.", out)
+
+    def test_audit_markdown_and_json(self):
+        def fake(url, **kw):
+            return self.AUDIT
+
+        code, out, _ = self._run(["audit", "https://seller.example.com/paid", "--markdown"], call=fake)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("## BIU x402 audit report"))
+        self.assertIn("| well-known-x402 | warn | Missing manifest. | Publish the manifest. |", out)
+        code, out, _ = self._run(["audit", "https://seller.example.com/paid", "--json"], call=fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), self.AUDIT)
+
+    def test_audit_rejects_bad_method_and_client_errors(self):
+        code, _, err = self._run(["audit", "https://seller.example.com/paid", "--method", "HEAD"],
+                                 call=lambda *a, **k: self.AUDIT)
+        self.assertEqual(code, 2)
+        self.assertIn("--method must be GET or POST", err)
+
+        def boom(*a, **k):
+            raise BiuClientError("HTTP 503")
+
+        code, _, err = self._run(["audit", "https://seller.example.com/paid"], call=boom)
+        self.assertEqual(code, 2)
+        self.assertIn("HTTP 503", err)
+
+    def test_prepay_delegates_and_formats(self):
+        calls = []
+
+        def fake(url, **kw):
+            calls.append((url, kw))
+            return self.PREPAY
+
+        code, out, _ = self._run(["prepay", "https://seller.example.com/paid", "--agent-id", "1242407"], call=fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[0][0], "https://seller.example.com/paid")
+        self.assertEqual(calls[0][1]["agent_id"], "1242407")
+        self.assertIn("decision: block (grade F, 14/100)", out)
+        self.assertIn("[fail] http-402: Expected 402.", out)
+        self.assertIn("readOnly: true", out)
+
+    def test_verify_default_redacts_output_and_uses_auto(self):
+        calls = []
+
+        def fake(payload, **kw):
+            calls.append((payload, kw))
+            return self.VERIFY
+
+        code, out, _ = self._run(
+            ["verify", "--tx", "0x" + "ab" * 32, "--pay-to", "0x" + "22" * 20, "--amount", "1000"], call=fake)
+        self.assertEqual(code, 0)
+        payload, kw = calls[0]
+        self.assertEqual(kw["protocol"], "auto")
+        self.assertEqual(payload["transaction"], "0x" + "ab" * 32)
+        self.assertNotIn("privacyMode", payload)
+        self.assertIn("verdict: settled", out)
+        self.assertNotIn("0x" + "ab" * 32, out)
+        self.assertNotIn("0x" + "22" * 20, out)
+
+    def test_verify_redact_only_sends_privacy_mode_on_unified_router(self):
+        calls = []
+
+        def fake(payload, **kw):
+            calls.append((payload, kw))
+            return self.VERIFY
+
+        argv = ["verify", "--tx", "0x" + "ab" * 32, "--pay-to", "0x" + "22" * 20,
+                "--amount", "1000", "--redact"]
+        code, out, _ = self._run(argv + ["--protocol", "auto"], call=fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[0][0].get("privacyMode"), "redacted")
+        self.assertEqual(calls[0][1]["protocol"], "auto")
+        self.assertNotIn("0x" + "ab" * 32, out)
+
+        calls.clear()
+        code, out, _ = self._run(argv + ["--protocol", "x402", "--json"], call=fake)
+        self.assertEqual(code, 0)
+        self.assertNotIn("privacyMode", calls[0][0])
+        self.assertEqual(calls[0][1]["protocol"], "x402")
+        self.assertNotIn("0x" + "ab" * 32, out)
+        self.assertEqual(json.loads(out)["schema"], REDACTED_SCHEMA)
+
+    def test_redact_offline_stdin_and_file(self):
+        code, out, _ = self._run(["redact"], stdin=json.dumps(self.VERIFY))
+        self.assertEqual(code, 0)  # zero API calls: patched callables raise if touched
+        self.assertEqual(out.strip(), format_redacted_summary(self.VERIFY))
+
+        code, out, _ = self._run(["redact", "--json"], stdin=json.dumps(self.VERIFY))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), redact_evidence(self.VERIFY))
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            json.dump(self.VERIFY, fh)
+            path = fh.name
+        try:
+            code, out, _ = self._run(["redact", "--file", path])
+            self.assertEqual(code, 0)
+            self.assertEqual(out.strip(), format_redacted_summary(self.VERIFY))
+        finally:
+            os.unlink(path)
+
+    def test_redact_rejects_bad_input(self):
+        for bad in ("not json", "[1,2]", "null", ""):
+            code, _, err = self._run(["redact"], stdin=bad)
+            self.assertEqual(code, 2, repr(bad))
+            self.assertTrue(err.startswith("biu-x402:"))
+
 
 
 if __name__ == "__main__":
