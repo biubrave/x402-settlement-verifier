@@ -3,11 +3,11 @@
   "name": "io.github.biubrave/biu",
   "title": "BIU",
   "description": "Read-only Circle USDC & x402 settlement verification on Base & 4 EVM chains (BIU #1242407).",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://api.444.loc.cc/mcp"
+      "url": "https://api.usebiu.com/mcp"
     }
   ]
 }
