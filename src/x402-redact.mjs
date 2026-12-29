@@ -14,10 +14,10 @@
  * copy-paste-ready text block.
  *
  * What is kept on purpose: verdict, reason, network, boundBy, the quorum
- * provider count, short fingerprints, the USDC amount (atomic units), block
- * number / log index / UTC block date, readOnly: true, fundsMoved: false and
- * an explicit privacy notice. Everything else in the input is dropped, never
- * copied through. */
+ * provider count, short fingerprints, the USDC amount (atomic units), UTC
+ * block date (day only, no blockNumber / logIndex / exact seconds),
+ * readOnly: true, fundsMoved: false and an explicit privacy notice.
+ * Everything else in the input is dropped, never copied through. */
 
 export const REDACTED_SCHEMA = "biu-redacted-evidence/v1";
 
@@ -36,6 +36,8 @@ export const REDACTED_OMITTED_FIELDS = Object.freeze([
   "payer / evidence.from (wallet address)",
   "payTo / evidence.to (wallet address)",
   "evidence.blockHash (full hash)",
+  "evidence.blockNumber / slot (exact block locator)",
+  "evidence.logIndex (exact event locator)",
   "evidence.token / asset (contract address)",
   "evidence.providers / RPC URLs",
   "authorizationNonce (full hash)",
@@ -173,8 +175,6 @@ export function redactEvidence(result) {
   const boundBy = typeof result.boundBy === "string" ? scrubRedactedText(result.boundBy.trim()) : null;
 
   const amount = pickScalar(evidence.amount, result.amount);
-  const blockNumber = pickScalar(evidence.blockNumber, result.blockNumber, evidence.slot, result.slot);
-  const logIndex = pickScalar(evidence.logIndex, result.logIndex);
   const blockDate = utcDate(
     evidence.blockTimestamp ?? evidence.timestamp ?? result.blockTimestamp ?? result.blockDate
   );
@@ -190,8 +190,6 @@ export function redactEvidence(result) {
     payerFingerprint: fingerprint(payer),
     payeeFingerprint: fingerprint(payee),
     amount: amount === null ? null : scrubRedactedText(amount),
-    blockNumber: blockNumber === null ? null : scrubRedactedText(blockNumber),
-    logIndex: logIndex === null ? null : scrubRedactedText(logIndex),
     blockDate,
     readOnly: true,
     fundsMoved: false,
@@ -202,7 +200,8 @@ export function redactEvidence(result) {
 
 /* formatRedactedSummary(result) -> copy-paste-ready plain-text / Markdown
  * proof block. Safe for Discord, Slack, email and support tickets: it never
- * contains a full hash, a full address, a base58 key or a second-level time. */
+ * contains a full hash, a full address, a base58 key, blockNumber/logIndex or
+ * a second-level time. */
 export function formatRedactedSummary(result) {
   const r = redactEvidence(result);
   const na = (v) => (v === null || v === undefined || v === "" ? "n/a" : String(v));
@@ -218,8 +217,6 @@ export function formatRedactedSummary(result) {
     `payerFingerprint: ${na(r.payerFingerprint)}`,
     `payeeFingerprint: ${na(r.payeeFingerprint)}`,
     `amount: ${na(r.amount)}`,
-    `blockNumber: ${na(r.blockNumber)}`,
-    `logIndex: ${na(r.logIndex)}`,
     `blockDate: ${na(r.blockDate)}`,
     `readOnly: ${r.readOnly}`,
     `fundsMoved: ${r.fundsMoved}`,

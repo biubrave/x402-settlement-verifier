@@ -15,9 +15,10 @@ short ``prefix…suffix`` fingerprints.
 copy-paste-ready text block.
 
 Kept on purpose: verdict, reason, network, boundBy, quorum provider count,
-short fingerprints, the USDC amount (atomic units), block number / log index /
-UTC block date, ``readOnly: True``, ``fundsMoved: False`` and an explicit
-privacy notice. Everything else in the input is dropped, never copied through.
+short fingerprints, the USDC amount (atomic units), UTC block date (day only,
+no blockNumber / logIndex / exact seconds), ``readOnly: True``,
+``fundsMoved: False`` and an explicit privacy notice. Everything else in the
+input is dropped, never copied through.
 """
 
 from __future__ import annotations
@@ -54,6 +55,8 @@ REDACTED_OMITTED_FIELDS = (
     "payer / evidence.from (wallet address)",
     "payTo / evidence.to (wallet address)",
     "evidence.blockHash (full hash)",
+    "evidence.blockNumber / slot (exact block locator)",
+    "evidence.logIndex (exact event locator)",
     "evidence.token / asset (contract address)",
     "evidence.providers / RPC URLs",
     "authorizationNonce (full hash)",
@@ -226,11 +229,6 @@ def redact_evidence(result: Mapping[str, Any]) -> Dict[str, Any]:
         network = scrub_redacted_text(raw_network[:64])
 
     amount = _pick_scalar(evidence.get("amount"), result.get("amount"))
-    block_number = _pick_scalar(
-        evidence.get("blockNumber"), result.get("blockNumber"),
-        evidence.get("slot"), result.get("slot"),
-    )
-    log_index = _pick_scalar(evidence.get("logIndex"), result.get("logIndex"))
     block_ts = evidence.get("blockTimestamp")
     if block_ts is None:
         block_ts = evidence.get("timestamp")
@@ -252,8 +250,6 @@ def redact_evidence(result: Mapping[str, Any]) -> Dict[str, Any]:
         "payerFingerprint": fingerprint(payer),
         "payeeFingerprint": fingerprint(payee),
         "amount": None if amount is None else scrub_redacted_text(amount),
-        "blockNumber": None if block_number is None else scrub_redacted_text(block_number),
-        "logIndex": None if log_index is None else scrub_redacted_text(log_index),
         "blockDate": block_date,
         "readOnly": True,
         "fundsMoved": False,
@@ -266,7 +262,7 @@ def format_redacted_summary(result: Mapping[str, Any]) -> str:
     """Return a copy-paste-ready plain-text proof block (Discord/Slack/email).
 
     Safe for public channels: never contains a full hash, a full address, a
-    base58 key or a second-level timestamp.
+    base58 key, blockNumber/logIndex or a second-level timestamp.
     """
     r = redact_evidence(result)
 
@@ -289,8 +285,6 @@ def format_redacted_summary(result: Mapping[str, Any]) -> str:
         f"payerFingerprint: {na(r['payerFingerprint'])}",
         f"payeeFingerprint: {na(r['payeeFingerprint'])}",
         f"amount: {na(r['amount'])}",
-        f"blockNumber: {na(r['blockNumber'])}",
-        f"logIndex: {na(r['logIndex'])}",
         f"blockDate: {na(r['blockDate'])}",
         f"readOnly: {na(r['readOnly'])}",
         f"fundsMoved: {na(r['fundsMoved'])}",

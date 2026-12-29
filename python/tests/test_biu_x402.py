@@ -904,8 +904,8 @@ class TestRedactEvidence(unittest.TestCase):
         self.assertEqual(r["payerFingerprint"], "0x5c2f" + _ELL + "75af")
         self.assertEqual(r["payeeFingerprint"], "0x0000" + _ELL + "dead")
         self.assertEqual(r["amount"], "1000")
-        self.assertEqual(r["blockNumber"], "76304540")
-        self.assertEqual(r["logIndex"], "37")
+        self.assertNotIn("blockNumber", r)
+        self.assertNotIn("logIndex", r)
         self.assertEqual(r["blockDate"], "2026-12-25")
         self.assertIs(r["readOnly"], True)
         self.assertIs(r["fundsMoved"], False)
@@ -919,7 +919,7 @@ class TestRedactEvidence(unittest.TestCase):
         self.assertNoSecrets(text, "text")
         forbidden = [_TX, _PAYER, _PAYTO, _BLOCKHASH, _USDC, _NONCE, "mainnet.base.org",
                      "publicnode", "2026-12-26T12:34:56", "2026-12-25T04:32:56",
-                     "1798182776", "76305407"]
+                     "1798182776", "76305407", "76304540"]
         for secret in forbidden:
             self.assertNotIn(secret.lower(), json_text.lower())
             self.assertNotIn(secret.lower(), text.lower())
@@ -974,7 +974,7 @@ class TestRedactEvidence(unittest.TestCase):
         self.assertEqual(r["transactionFingerprint"], _SOL_SIG[:4] + _ELL + _SOL_SIG[-4:])
         self.assertEqual(r["payerFingerprint"], _SOL_PUBKEY[:4] + _ELL + _SOL_PUBKEY[-4:])
         self.assertEqual(r["payeeFingerprint"], _SOL_PAYEE[:4] + _ELL + _SOL_PAYEE[-4:])
-        self.assertEqual(r["blockNumber"], "281234567")
+        self.assertNotIn("blockNumber", r)
         self.assertEqual(r["blockDate"], "2026-12-26")
         out = json.dumps(r) + "\n" + format_redacted_summary({
             "verdict": "settled", "network": _SOL_NETWORK, "transaction": _SOL_SIG,

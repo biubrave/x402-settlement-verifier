@@ -78,8 +78,8 @@ test("redactEvidence: strips full hashes/addresses and keeps the useful verdict 
   assert.equal(r.payerFingerprint, "0x5c2f" + ELL + "75af");
   assert.equal(r.payeeFingerprint, "0x0000" + ELL + "dead");
   assert.equal(r.amount, "1000");
-  assert.equal(r.blockNumber, "76304540");
-  assert.equal(r.logIndex, "37");
+  assert.equal("blockNumber" in r, false, "blockNumber must be omitted to prevent exact tx lookup");
+  assert.equal("logIndex" in r, false, "logIndex must be omitted to prevent exact tx lookup");
   assert.equal(r.blockDate, "2026-12-25");
   assert.equal(r.readOnly, true);
   assert.equal(r.fundsMoved, false);
@@ -93,7 +93,7 @@ test("redactEvidence: neither the JSON nor the text output contains any full has
   assertNoSecrets(jsonText, "json");
   assertNoSecrets(text, "text");
   const forbidden = [TX, PAYER, PAYTO, BLOCKHASH, USDC, NONCE, "mainnet.base.org", "publicnode",
-    "2026-12-26T12:34:56", "2026-12-25T04:32:56", "1798182776", "76305407"];
+    "2026-12-26T12:34:56", "2026-12-25T04:32:56", "1798182776", "76305407", "76304540"];
   for (const secret of forbidden) {
     assert.ok(!jsonText.toLowerCase().includes(secret.toLowerCase()), "json leaked " + secret);
     assert.ok(!text.toLowerCase().includes(secret.toLowerCase()), "text leaked " + secret);
@@ -153,7 +153,7 @@ test("base58 Solana pubkeys and signatures are truncated to short fingerprints",
   assert.equal(r.transactionFingerprint, SOL_SIG.slice(0, 4) + ELL + SOL_SIG.slice(-4));
   assert.equal(r.payerFingerprint, SOL_PUBKEY.slice(0, 4) + ELL + SOL_PUBKEY.slice(-4));
   assert.equal(r.payeeFingerprint, SOL_PAYEE.slice(0, 4) + ELL + SOL_PAYEE.slice(-4));
-  assert.equal(r.blockNumber, "281234567");
+  assert.equal("blockNumber" in r, false);
   assert.equal(r.blockDate, "2026-12-26");
   const out = JSON.stringify(r) + "\n" + formatRedactedSummary({
     verdict: "settled", network: SOL_NETWORK, transaction: SOL_SIG,
