@@ -2,9 +2,13 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.biubrave/biu",
   "title": "BIU",
-  "description": "Read-only Circle USDC & x402 settlement verification on Base & 4 EVM chains (BIU #1242407).",
-  "version": "0.1.1",
+  "description": "Free read-only payment evidence for agents: x402 pre-pay check, on-chain USDC/MPP settlement verify",
+  "version": "0.1.2",
   "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.usebiu.com/mcp/agent"
+    },
     {
       "type": "streamable-http",
       "url": "https://api.usebiu.com/mcp"
