@@ -1,8 +1,10 @@
 # biu-x402 — Python SDK
 
-Zero-dependency Python 3.10+ SDK for the [BIU x402 settlement verifier](https://github.com/biubrave/x402-settlement-verifier): two unified super-tools for any Python AI agent framework (LangChain, CrewAI, FastAPI, OpenAI Agents SDK, PydanticAI, …), plus a local buyer guard, a seller replay guard and zero-dependency ASGI middleware.
+Zero-dependency Python 3.10+ SDK for the [BIU x402 settlement verifier](https://github.com/biubrave/x402-settlement-verifier): unified super-tools for any Python AI agent framework (LangChain, CrewAI, FastAPI, OpenAI Agents SDK, PydanticAI, …), plus a local buyer guard, a seller replay guard and zero-dependency ASGI middleware.
 
 Pure standard library (`urllib`, `json`, `base64`, `decimal`, `ipaddress`, `threading`, `time`). Read-only: holds no keys, moves no funds, stores nothing.
+
+Every HTTP request sends a clean `User-Agent: biu-x402-python/0.1.0 (+https://usebiu.com)` (override with the `user_agent=` argument), `Accept: application/json` and `Content-Type: application/json`. No browser `Origin` header is ever sent (the live API rejects browser-origin requests and bare `Python-urllib` at the edge).
 
 ## Install
 
@@ -17,16 +19,21 @@ PYTHONPATH=python python -c "import biu_x402; print(biu_x402.__version__)"
 ```python
 from biu_x402 import biu_prepay_check, biu_verify_payment
 
-# 1) Before spending: free Pre-Pay Guard audit of the seller endpoint.
-audit = biu_prepay_check("https://seller.example.com/paid")
-if audit.get("verdict") != "safe":
-    raise SystemExit(f"risky gate: {audit.get('summary')}")
+# 1) Before spending: free unified Pre-Pay Guard decision.
+#    POST https://api.usebiu.com/v1/prepay/check  ->  biu-prepay-decision/v1
+decision = biu_prepay_check("https://seller.example.com/paid")
+# decision["schema"]   == "biu-prepay-decision/v1"
+# decision["decision"] in ("allow", "caution", "block")   # default method: POST
+# decision["grade"], decision["score"], decision["audit"], decision["discovery"], decision["identity"]
+if decision.get("decision") != "allow":
+    raise SystemExit(f"do not pay: {decision.get('grade')} {decision.get('score')}")
 
 # 2) After paying: verify the settlement really happened on chain.
 res = biu_verify_payment(
     {"network": "eip155:8453", "payTo": "0x…", "amount": "1000",
      "transaction": "0x…"},
     protocol="x402",   # x402 | auto | usdc | solana | mpp | erc8183 | l402
+                       # | mpp-charge | mpp-session | l402-proof | l402-invoice
 )
 if res["verdict"] == "settled":
     ...               # release the paid resource
@@ -36,7 +43,38 @@ elif res["verdict"] == "rejected":
     ...               # recognized mismatch
 ```
 
-Both fail **closed**: a non-200 status, malformed JSON or a transport error raises `BiuClientError` instead of reporting success.
+### `biu_prepay_check` — unified Pre-Pay Guard (`POST /v1/prepay/check`)
+
+```python
+decision = biu_prepay_check(
+    "https://seller.example.com/paid",
+    method="POST",                 # GET or POST only; HEAD raises BiuMethodError
+    max_expected_usd="0.01",       # optional, sent as decimal string maxExpectedUsd
+    agent_id="1242407",            # optional ERC-8004 identity lookup
+    erc8004_chain="base",          # "base" or "eip155:84532"
+)
+```
+
+Sends `{"targetUrl": …, "method": …}` to **`/v1/prepay/check`** and returns the live `biu-prepay-decision/v1` envelope (`decision: "allow" | "caution" | "block"`, `grade`, `score`, `audit`, `discovery`, `identity`).
+
+The legacy raw audit envelope (`biu-x402-audit/v1`, `verdict: "good" | …`) is still available as a separate helper:
+
+```python
+from biu_x402 import biu_audit_x402
+
+audit = biu_audit_x402("https://seller.example.com/paid")   # POST /v1/x402/audit
+# sends {"endpointUrl": …, "method": "POST"}; audit["schema"] == "biu-x402-audit/v1"
+```
+
+### `method` contract: `GET` / `POST` only
+
+The live API rejects `method: "HEAD"` with HTTP 400 (`method must be GET or POST`). Both `biu_prepay_check` and `biu_audit_x402` (and the `create_agent_tools()` schema enum) accept only `"GET"` / `"POST"` and raise `BiuMethodError` (a subclass of both `BiuClientError` and `ValueError`) **before any request is sent**.
+
+### `protocol="auto"` — real multi-protocol routing
+
+`VERIFY_PATHS["auto"]` is the unified **`POST /v1/verify`** endpoint (not `/v1/x402/verify`). The request body carries `"protocol": "auto"` and the server detects the protocol from the supplied fields: x402 settlement, Solana SPL transfer, Tempo MPP charge/session, or L402 preimage/invoice. Explicit unified protocols (`"mpp-charge"`, `"mpp-session"`, `"l402-proof"`, `"l402-invoice"`) also post to `/v1/verify` with that `"protocol"` value. The dedicated legacy endpoints (`x402`, `usdc`, `solana`, `mpp`, `erc8183`, `l402`) remain available.
+
+All three helpers fail **closed**: a non-200 status, malformed JSON or a transport error raises `BiuClientError` instead of reporting success.
 
 ## Buyer guard (inspect a 402 before signing)
 
