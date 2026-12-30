@@ -25,6 +25,7 @@ import time
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from .client import biu_verify_payment
+from .chains import _canonical_network
 
 __all__ = [
     "MemoryReplayStore",
@@ -120,7 +121,10 @@ def build_replay_key(*, network: Optional[str], boundBy: Optional[str] = None,
     EVM hashes/addresses are lower-cased; Solana values keep their case.
     Returns None when the settled result lacks the fields needed for a stable key.
     """
-    solana = isinstance(network, str) and network.startswith("solana:")
+    canonical = _canonical_network(network)
+    solana = (isinstance(network, str) and network.startswith("solana:")) or (
+        canonical is not None and canonical.startswith("solana:")
+    )
 
     def norm(v: Any) -> Any:
         if solana:

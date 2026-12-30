@@ -78,6 +78,17 @@ test("buildReplayKey: Solana preserves case", () => {
   assert.equal(key, `tx:${solNet}:${solTx}:3`);
 });
 
+/* Solana v1 short-name aliases canonicalize for replay-key Solana case-preservation. */
+test("buildReplayKey: solana-mainnet alias keeps original alias string in key", () => {
+  const key = buildReplayKey({ network: "solana-mainnet", boundBy: "amount-only", transaction: "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb", logIndex: "3" });
+  assert.equal(key, `tx:solana-mainnet:5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb:3`);
+});
+
+test("buildReplayKey: solana alias keeps original alias string in key", () => {
+  const key = buildReplayKey({ network: "solana", boundBy: "amount-only", transaction: "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb", logIndex: "4" });
+  assert.equal(key, `tx:solana:5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb:4`);
+});
+
 test("buildReplayKey: returns null when settled result lacks fields", () => {
   assert.equal(buildReplayKey({ network: NETWORK, boundBy: "amount-only", transaction: TX, logIndex: null }), null);
   assert.equal(buildReplayKey({ network: NETWORK, boundBy: "authorization", authorizationNonce: null, payer: PAYER }), null);
