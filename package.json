@@ -2,6 +2,7 @@
   "name": "x402-settlement-verifier",
   "version": "0.5.1",
   "type": "module",
+  "types": "./types/x402-settlement.d.ts",
   "description": "Read-only check that an x402 payment really settled as a finalized Circle USDC transfer on Base or Base Sepolia.",
   "license": "MIT",
   "keywords": [
@@ -27,15 +28,42 @@
     "url": "https://github.com/biubrave/x402-settlement-verifier/issues"
   },
   "exports": {
-    ".": "./src/x402-settlement.mjs",
-    "./http": "./src/x402-http.mjs",
-    "./mcp": "./src/x402-mcp-tool.mjs",
-    "./guard": "./src/x402-guard.mjs",
-    "./middleware": "./src/x402-middleware.mjs",
-    "./agent-tools": "./src/x402-agent-tools.mjs",
-    "./replay": "./examples/free-api-replay.mjs",
-    "./paystage": "./examples/paystage-receipt-evidence.mjs",
-    "./redact": "./src/x402-redact.mjs"
+    ".": {
+      "types": "./types/x402-settlement.d.ts",
+      "default": "./src/x402-settlement.mjs"
+    },
+    "./http": {
+      "types": "./types/x402-http.d.ts",
+      "default": "./src/x402-http.mjs"
+    },
+    "./mcp": {
+      "types": "./types/x402-mcp-tool.d.ts",
+      "default": "./src/x402-mcp-tool.mjs"
+    },
+    "./guard": {
+      "types": "./types/x402-guard.d.ts",
+      "default": "./src/x402-guard.mjs"
+    },
+    "./middleware": {
+      "types": "./types/x402-middleware.d.ts",
+      "default": "./src/x402-middleware.mjs"
+    },
+    "./agent-tools": {
+      "types": "./types/x402-agent-tools.d.ts",
+      "default": "./src/x402-agent-tools.mjs"
+    },
+    "./replay": {
+      "types": "./types/free-api-replay.d.ts",
+      "default": "./examples/free-api-replay.mjs"
+    },
+    "./paystage": {
+      "types": "./types/paystage-receipt-evidence.d.ts",
+      "default": "./examples/paystage-receipt-evidence.mjs"
+    },
+    "./redact": {
+      "types": "./types/x402-redact.d.ts",
+      "default": "./src/x402-redact.mjs"
+    }
   },
   "bin": {
     "x402-settlement-verifier": "./bin/biu-x402.mjs",
@@ -44,6 +72,7 @@
   "files": [
     "bin/",
     "src/",
+    "types/",
     "examples/free-api-replay.mjs",
     "examples/paystage-receipt-evidence.mjs",
     "fixtures/conformance-v0.1.0.json",
@@ -55,6 +84,6 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/test-x402-settlement.mjs test/test-x402-http.mjs test/test-x402-mcp-tool.mjs test/test-conformance-fixtures.mjs test/test-free-api-replay.mjs test/test-x402-guard.mjs test/test-x402-middleware.mjs test/test-x402-agent-tools.mjs test/test-x402-redact.mjs test/test-cli.mjs test/test-examples.mjs"
+    "test": "node --test test/test-x402-settlement.mjs test/test-x402-http.mjs test/test-x402-mcp-tool.mjs test/test-conformance-fixtures.mjs test/test-free-api-replay.mjs test/test-x402-guard.mjs test/test-x402-middleware.mjs test/test-x402-agent-tools.mjs test/test-x402-redact.mjs test/test-cli.mjs test/test-examples.mjs test/test-types.mjs"
   }
 }
