@@ -1,6 +1,9 @@
 # x402 settlement verifier
 
 Independent, read-only check that an x402 payment really settled on chain, instead of trusting the facilitator's `success: true`. [Official BIU website](https://usebiu.com/).
+[Vercel AI SDK integration](https://usebiu.com/vercel-ai-sdk.html).
+
+[![PyPI](https://img.shields.io/pypi/v/biu-x402.svg)](https://pypi.org/project/biu-x402/)
 
 An x402 facilitator tells the seller "verified" or "settled"; a merchant that releases the paid resource on that word alone can hand out service before any money moved. Research on 15 major x402 facilitators reported rule violations at all of them, and over 93% of observed merchant servers were bound to a single facilitator (Wang et al., "When HTTP 402 Meets the Blockchain", arXiv:2607.19545, USENIX Security 2026).
 
@@ -373,7 +376,7 @@ res = biu_verify_payment({"network": "eip155:8453", "payTo": "0x…", "amount": 
 # protocol="auto" routes to the unified multi-protocol POST /v1/verify (x402 / Solana / Tempo MPP / L402)
 ```
 
-Every request sends `User-Agent: biu-x402-python/0.1.0 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
+Every request sends `User-Agent: biu-x402-python/0.1.1 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
 
 It also ships the buyer-side `inspect_x402_challenge` guard, the seller-side `X402SellerGuard` / `MemoryReplayStore` replay guard, a zero-dependency ASGI middleware (`ASGIReplayGuardMiddleware`, works with FastAPI/Starlette) and `create_agent_tools()` for the two super-tools. Tests: `python3 -m unittest discover -s python/tests -v`. See [`python/README.md`](python/README.md).
 

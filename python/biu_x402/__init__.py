@@ -64,7 +64,7 @@ from .redact import (
 )
 from .tools import create_agent_tools
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "__version__",

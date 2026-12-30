@@ -57,7 +57,7 @@ from biu_x402.middleware import (  # noqa: E402
 
 USDC_8453 = CIRCLE_USDC_BY_NETWORK["eip155:8453"]
 USDC_84532 = CIRCLE_USDC_BY_NETWORK["eip155:84532"]
-SOLANA_NETWORK = next(k for k in CIRCLE_USDC_BY_NETWORK if k.startswith("solana:"))
+SOLANA_NETWORK = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 USDC_SOLANA = CIRCLE_USDC_BY_NETWORK[SOLANA_NETWORK]
 PAY_TO = "0x" + "22" * 20
 PAY_TO_SOLANA = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
@@ -231,6 +231,47 @@ class TestInspectChallenge(unittest.TestCase):
         r = inspect_x402_challenge(c, max_amount_usd="1",
                                    allowed_networks=["eip155:8453", SOLANA_NETWORK])
         self.assertEqual(r["reason"], "INVALID_PAY_TO")
+
+    def test_solana_alias_solana_mainnet_resolves_to_canonical(self):
+        c = base_challenge()
+        c["accepts"][0]["network"] = "solana-mainnet"
+        c["accepts"][0]["asset"] = USDC_SOLANA
+        c["accepts"][0]["payTo"] = PAY_TO_SOLANA
+        r = inspect_x402_challenge(c, max_amount_usd="1",
+                                   allowed_networks=["eip155:8453", SOLANA_NETWORK])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["selectedAccept"]["network"], SOLANA_NETWORK)
+        self.assertEqual(r["selectedAccept"]["asset"], USDC_SOLANA)
+        self.assertEqual(r["selectedAccept"]["payTo"], PAY_TO_SOLANA)
+
+    def test_solana_alias_solana_short_name_resolves_to_canonical(self):
+        c = base_challenge()
+        c["accepts"][0]["network"] = "solana"
+        c["accepts"][0]["asset"] = USDC_SOLANA
+        c["accepts"][0]["payTo"] = PAY_TO_SOLANA
+        r = inspect_x402_challenge(c, max_amount_usd="1",
+                                   allowed_networks=["eip155:8453", SOLANA_NETWORK])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["selectedAccept"]["network"], SOLANA_NETWORK)
+
+    def test_solana_wrong_case_mint_rejected(self):
+        c = base_challenge()
+        c["accepts"][0]["network"] = SOLANA_NETWORK
+        c["accepts"][0]["asset"] = USDC_SOLANA.lower()
+        c["accepts"][0]["payTo"] = PAY_TO_SOLANA
+        r = inspect_x402_challenge(c, max_amount_usd="1",
+                                   allowed_networks=["eip155:8453", SOLANA_NETWORK])
+        self.assertEqual(r["reason"], "UNSUPPORTED_ASSET")
+
+    def test_solana_case_preserved_in_selected_accept(self):
+        c = base_challenge()
+        c["accepts"][0]["network"] = SOLANA_NETWORK
+        c["accepts"][0]["asset"] = USDC_SOLANA
+        c["accepts"][0]["payTo"] = PAY_TO_SOLANA
+        r = inspect_x402_challenge(c, max_amount_usd="1",
+                                   allowed_networks=["eip155:8453", SOLANA_NETWORK])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["selectedAccept"]["payTo"], PAY_TO_SOLANA)
 
     def test_scheme_unsupported(self):
         c = base_challenge()
@@ -1100,7 +1141,7 @@ class TestCli(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 cli.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("0.1.0", out.getvalue())
+        self.assertIn("0.1.1", out.getvalue())
 
     def test_no_command_prints_help(self):
         code, out, _ = self._run([])

@@ -15,6 +15,7 @@ export const CIRCLE_USDC_BY_NETWORK = Object.freeze({
   "eip155:10": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
   "eip155:137": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
   "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "solana-mainnet": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
   "base": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
   "base-sepolia": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
   "ethereum": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
@@ -32,7 +33,8 @@ export const NETWORK_ALIASES = Object.freeze({
   "arbitrum": "eip155:42161",
   "optimism": "eip155:10",
   "polygon": "eip155:137",
-  "solana": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+  "solana": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+  "solana-mainnet": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 });
 export const CANONICAL_NETWORKS = Object.freeze([
   "eip155:8453", "eip155:84532", "eip155:1", "eip155:42161", "eip155:10", "eip155:137",

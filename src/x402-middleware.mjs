@@ -13,6 +13,7 @@
  * hosted read-only endpoint, then enforces idempotency in the replay store. */
 
 import { verifySettlement } from "./x402-settlement.mjs";
+import { canonicalNetwork } from "./x402-chains.mjs";
 
 export const HOSTED_VERIFY_URL = "https://api.usebiu.com/v1/x402/verify";
 
@@ -187,7 +188,9 @@ const defaultVerifier = options => (options.mode === "hosted"
  * EVM hashes/addresses are lower-cased; Solana values keep their case.
  * Returns null when the settled result lacks the fields needed for a stable key. */
 export function buildReplayKey({ network, boundBy, authorizationNonce, payer, transaction, logIndex }) {
-  const solana = typeof network === "string" && network.startsWith("solana:");
+  const canonical = canonicalNetwork(network);
+  const solana = (typeof network === "string" && network.startsWith("solana:")) ||
+    (canonical !== null && canonical.startsWith("solana:"));
   const norm = v => (solana ? v : typeof v === "string" ? v.toLowerCase() : v);
   if (boundBy === "authorization" && authorizationNonce) {
     if (!network) return null;

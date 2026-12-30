@@ -40,6 +40,33 @@ test("CIRCLE_USDC_BY_NETWORK exposes Base and Base Sepolia with aliases", () => 
   assert.equal(CIRCLE_USDC_BY_NETWORK["eip155:8453"].startsWith("0x"), true);
 });
 
+/* Solana v1 short-name aliases resolve to the same canonical CAIP-2 id and mint. */
+test("CIRCLE_USDC_BY_NETWORK resolves solana / solana-mainnet aliases to the real CAIP-2 mint", () => {
+  const real = CIRCLE_USDC_BY_NETWORK["solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"];
+  assert.equal(real, USDC_SOLANA);
+  assert.equal(CIRCLE_USDC_BY_NETWORK["solana"], real, "solana alias -> real mint");
+  assert.equal(CIRCLE_USDC_BY_NETWORK["solana-mainnet"], real, "solana-mainnet alias -> real mint");
+});
+
+/* Guard accepts solana-mainnet alias as an allowed network (canonicalizes to CAIP-2). */
+test("Guard accepts solana-mainnet alias when opted in", async () => {
+  const solanaChallenge = {
+    x402Version: 2,
+    accepts: [{
+      amount: "1000",
+      scheme: "exact",
+      network: "solana-mainnet",
+      asset: USDC_SOLANA,
+      payTo: PAY_TO_SOLANA,
+      maxTimeoutSeconds: 60
+    }]
+  };
+  const policy = { ...POLICY, allowedNetworks: ["solana-mainnet"] };
+  const ok = await inspectX402Challenge(headerChallenge(solanaChallenge), policy);
+  assert.equal(ok.safe, true);
+  assert.equal(ok.selectedAccept.network, "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", "alias canonicalized to CAIP-2 id");
+});
+
 function baseChallenge(overrides = {}) {
   return {
     x402Version: 2,

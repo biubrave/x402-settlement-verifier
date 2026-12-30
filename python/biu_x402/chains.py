@@ -14,13 +14,17 @@ import urllib.parse
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
-# Historical Solana CAIP-2 namespace used by the JS port.  Kept as a strict
-# constant so aliasing and validation exactly mirror the reference module.
-SOLANA_NAMESPACE = "solana"
+# Real Solana Mainnet CAIP-2 id.  Kept as a strict constant so aliasing and
+# validation exactly mirror the reference module.
+SOLANA_MAINNET = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 
 # Official Circle native USDC contract (EVM) or mint (Solana) per CAIP-2 network.
 # EVM entries are matched case-insensitively; Solana entries are case-sensitive
 # base58.  Values are the real mainnet contracts.
+
+# Real Solana USDC mint (case-sensitive base58 32-byte address).
+USDC_SOLANA_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+
 CIRCLE_USDC_BY_NETWORK: Dict[str, str] = {
     "eip155:8453": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",  # Base
     "eip155:84532": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",  # Base Sepolia
@@ -28,24 +32,16 @@ CIRCLE_USDC_BY_NETWORK: Dict[str, str] = {
     "eip155:42161": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",  # Arbitrum
     "eip155:10": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",  # Optimism
     "eip155:137": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",  # Polygon
-    "solana:": "mint",  # placeholder, replaced below at import time
+    SOLANA_MAINNET: USDC_SOLANA_MINT,                  # Solana Mainnet
+    "solana": USDC_SOLANA_MINT,                        # x402 v1 short name alias
+    "solana-mainnet": USDC_SOLANA_MINT,                # x402 v1 short name alias
     "base": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
     "base-sepolia": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
     "ethereum": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
     "arbitrum": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
     "optimism": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
     "polygon": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
-    "solana": "See USDC_SOLANA_MINT",
 }
-
-# Real Solana USDC mint (case-sensitive base58 32-byte address).
-USDC_SOLANA_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
-
-# Bind the Solana entries to canonical keys and the real mint.
-CIRCLE_USDC_BY_NETWORK.update({
-    "solana:": USDC_SOLANA_MINT,
-    "solana": USDC_SOLANA_MINT,
-})
 
 # Aliases include x402 v1 short names.  Note: the Solana CAIP-2 id is
 # case-sensitive.
@@ -56,12 +52,13 @@ _NETWORK_ALIASES: Dict[str, str] = {
     "arbitrum": "eip155:42161",
     "optimism": "eip155:10",
     "polygon": "eip155:137",
-    "solana": f"{SOLANA_NAMESPACE}:",
+    "solana": SOLANA_MAINNET,
+    "solana-mainnet": SOLANA_MAINNET,
 }
 
 _CANONICAL_NETWORKS = (
     "eip155:8453", "eip155:84532", "eip155:1", "eip155:42161",
-    "eip155:10", "eip155:137", "solana:",
+    "eip155:10", "eip155:137", SOLANA_MAINNET,
 )
 
 _BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -84,7 +81,7 @@ def _lower(value: Any) -> str:
 
 
 def _is_solana_network(network: str) -> bool:
-    return isinstance(network, str) and network.startswith(SOLANA_NAMESPACE + ":")
+    return isinstance(network, str) and network.startswith("solana:")
 
 
 def _is_valid_solana_address(value: Any) -> bool:

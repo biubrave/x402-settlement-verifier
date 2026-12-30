@@ -4,15 +4,17 @@ Zero-dependency Python 3.10+ SDK for the [BIU x402 settlement verifier](https://
 
 Pure standard library (`urllib`, `json`, `base64`, `decimal`, `ipaddress`, `threading`, `time`). Read-only: holds no keys, moves no funds, stores nothing.
 
-Every HTTP request sends a clean `User-Agent: biu-x402-python/0.1.0 (+https://usebiu.com)` (override with the `user_agent=` argument), `Accept: application/json` and `Content-Type: application/json`. No browser `Origin` header is ever sent (the live API rejects browser-origin requests and bare `Python-urllib` at the edge).
+Every HTTP request sends a clean `User-Agent: biu-x402-python/0.1.1 (+https://usebiu.com)` (override with the `user_agent=` argument), `Accept: application/json` and `Content-Type: application/json`. No browser `Origin` header is ever sent (the live API rejects browser-origin requests and bare `Python-urllib` at the edge).
 
 ## Install
 
 ```bash
-pip install ./python
+pip install biu-x402
 # or, from the repo checkout:
 PYTHONPATH=python python -c "import biu_x402; print(biu_x402.__version__)"
 ```
+
+[![PyPI](https://img.shields.io/pypi/v/biu-x402.svg)](https://pypi.org/project/biu-x402/)
 
 ## CLI (1-command check)
 
@@ -25,7 +27,7 @@ python -m biu_x402 verify --tx 0x… --pay-to 0x… --amount 1000 --network eip1
 python -m biu_x402 redact < result.json                               # offline: no network, no keys
 ```
 
-After `pip install ./python` the same commands are available as `biu-x402`. Flags: `--method GET|POST`, `--api-base URL`, `--json` (raw envelope), `--protocol auto|x402|solana|usdc` (verify; default `auto` = unified `/v1/verify`, the only endpoint that accepts `--redact`'s `privacyMode`), `--redact`, `--agent-id ID` (prepay), `--file PATH` (redact). `verify` prints `format_redacted_summary` by default. Exit `0` = check ran, `2` = invalid input / HTTP error. HTTP 200 means the check ran, not that payment settled; `pending` / `unavailable` / `contradictory` are not proof of non-payment.
+After `pip install biu-x402` the same commands are available as `biu-x402`. Flags: `--method GET|POST`, `--api-base URL`, `--json` (raw envelope), `--protocol auto|x402|solana|usdc` (verify; default `auto` = unified `/v1/verify`, the only endpoint that accepts `--redact`'s `privacyMode`), `--redact`, `--agent-id ID` (prepay), `--file PATH` (redact). `verify` prints `format_redacted_summary` by default. Exit `0` = check ran, `2` = invalid input / HTTP error. HTTP 200 means the check ran, not that payment settled; `pending` / `unavailable` / `contradictory` are not proof of non-payment.
 
 ## The two unified super-tools
 
