@@ -39,6 +39,72 @@ const VERIFY = {
   }
 };
 
+// v2 endpoint-composite audit envelope: payment-challenge checks are scored,
+// optional-discovery checks are informational and may be not-assessed.
+const AUDIT_V2 = {
+  ok: true, schema: "biu-x402-audit/v1", endpointUrl: "https://seller.example.com/paid", method: "POST",
+  checkedAt: "2026-12-30T08:00:00.000Z", reachable: true, probe: { httpStatus: 402 },
+  grade: "A", score: 100, verdict: "good", summary: "solid x402 hygiene",
+  scoreScope: "endpoint-composite",
+  paymentChallengeFindings: { pass: 8, warn: 0, fail: 0, notAssessed: 0 },
+  optionalDiscoveryFindings: { pass: 0, warn: 0, fail: 0, notAssessed: 2 },
+  recommendations: ["Run a paid Pre-Pay Guard deep check before large spend."],
+  findings: [
+    { id: "http-402", scope: "payment-challenge", severity: "pass", message: "Returned HTTP 402 cleanly.", fix: "Nothing to fix." },
+    { id: "well-known-x402", scope: "payment-challenge", severity: "pass", message: "/.well-known/x402 found.", fix: "Nothing to fix." },
+    { id: "agent-registration", scope: "optional-discovery", severity: "not-assessed", message: "No ERC-8004 identity configured." },
+    { id: "discovery-manifest", scope: "optional-discovery", severity: "not-assessed", message: "No discovery manifest found." }
+  ]
+};
+
+// Same scoped contract but with a real payment-challenge warning and an
+// optional-discovery warning, to prove scope tagging on non-pass rows.
+const AUDIT_V2_MIXED = {
+  ...AUDIT_V2,
+  grade: "B", score: 82, verdict: "warn",
+  paymentChallengeFindings: { pass: 7, warn: 1, fail: 0, notAssessed: 0 },
+  optionalDiscoveryFindings: { pass: 0, warn: 1, fail: 0, notAssessed: 1 },
+  findings: [
+    { id: "http-402", scope: "payment-challenge", severity: "pass", message: "Returned HTTP 402 cleanly." },
+    { id: "well-known-x402", scope: "payment-challenge", severity: "warn", message: "/.well-known/x402 missing.", fix: "Publish the manifest." },
+    { id: "x402-version", scope: "optional-discovery", severity: "warn", message: "x402Version header is non-standard." },
+    { id: "agent-registration", scope: "optional-discovery", severity: "not-assessed", message: "No ERC-8004 identity configured." }
+  ]
+};
+
+const PREPAY_V2 = {
+  ok: true, schema: "biu-prepay-decision/v1", decision: "allow", grade: "A", score: 100,
+  summary: "Looks safe to pay.", readOnly: true, fundsMoved: false, stored: false,
+  audit: {
+    verdict: "good",
+    scoreScope: "endpoint-composite",
+    paymentChallengeFindings: { pass: 8, warn: 0, fail: 0, notAssessed: 0 },
+    optionalDiscoveryFindings: { pass: 0, warn: 0, fail: 0, notAssessed: 2 },
+    findings: [
+      { id: "http-402", scope: "payment-challenge", severity: "pass", message: "Returned HTTP 402 cleanly." },
+      { id: "agent-registration", scope: "optional-discovery", severity: "not-assessed", message: "No ERC-8004 identity configured." },
+      { id: "discovery-manifest", scope: "optional-discovery", severity: "not-assessed", message: "No discovery manifest found." }
+    ],
+    recommendations: ["Re-run after publishing a manifest."]
+  }
+};
+
+const PREPAY_V2_BLOCKED = {
+  ok: true, schema: "biu-prepay-decision/v1", decision: "block", grade: "F", score: 14,
+  summary: "Do not pay yet.", readOnly: true, fundsMoved: false, stored: false,
+  audit: {
+    verdict: "risky",
+    scoreScope: "endpoint-composite",
+    paymentChallengeFindings: { pass: 1, warn: 0, fail: 1, notAssessed: 0 },
+    optionalDiscoveryFindings: { pass: 0, warn: 0, fail: 0, notAssessed: 1 },
+    findings: [
+      { id: "http-402", scope: "payment-challenge", severity: "fail", message: "Expected 402, got 200." },
+      { id: "agent-registration", scope: "optional-discovery", severity: "not-assessed", message: "No ERC-8004 identity configured." }
+    ],
+    recommendations: ["Fix the failed checks."]
+  }
+};
+
 function fakeFetch(body, { status = 200, calls = [] } = {}) {
   const fn = async (url, init) => {
     calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
@@ -269,4 +335,133 @@ test("runCli never calls process.exit and honors injected deps with defaults", a
   assert.equal(r.code, 0);
   assert.equal(process.exitCode, before);
   assert.ok(sample, "fixture present");
+});
+
+/* ---------- v2 scoped audit contract (scoreScope / scope / not-assessed) ---------- */
+
+test("audit text shows the endpoint-composite breakdown and separates not-assessed discovery", async () => {
+  const r = await invoke(["audit", "https://seller.example.com/paid"], { fetch: fakeFetch(AUDIT_V2) });
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /breakdown: Payment challenge: 8 pass, 0 warn, 0 fail \| Optional discovery: 0 pass, 0 warn, 2 not-assessed \(endpoint-composite score\)/);
+  // Assessed payment-challenge rows stay under findings:, scope-tagged.
+  assert.match(r.stdout, /findings:/);
+  assert.match(r.stdout, /\[\(payment-challenge\) pass\] http-402/);
+  // not-assessed optional discovery is a separate informational block, clearly
+  // labeled as 0 composite points and not payment-challenge failures.
+  assert.match(r.stdout, /not assessed \(optional discovery — informational, 0 composite points, not payment-challenge failures\):/);
+  assert.match(r.stdout, /\[optional-discovery\] agent-registration: No ERC-8004 identity configured\./);
+  assert.doesNotMatch(r.stdout, /\[fail\]/);
+  // The not-assessed rows must not appear under `findings:`.
+  const beforeUnassessed = r.stdout.split("not assessed (optional discovery")[0];
+  assert.doesNotMatch(beforeUnassessed, /agent-registration/);
+});
+
+test("audit text scope-tags a warn so optional discovery is not read as payment risk", async () => {
+  const r = await invoke(["audit", "https://seller.example.com/paid"], { fetch: fakeFetch(AUDIT_V2_MIXED) });
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /breakdown: Payment challenge: 7 pass, 1 warn, 0 fail \| Optional discovery: 0 pass, 1 warn, 1 not-assessed \(endpoint-composite score\)/);
+  assert.match(r.stdout, /\[\(payment-challenge\) warn\] well-known-x402/);
+  assert.match(r.stdout, /\[\(optional-discovery\) warn\] x402-version/);
+  assert.match(r.stdout, /fix: Publish the manifest\./);
+  // not-assessed still separated out.
+  assert.match(r.stdout, /not assessed \(optional discovery/);
+});
+
+test("audit --markdown adds a Scope column and the not-assessed note only on the scoped contract", async () => {
+  const r = await invoke(["audit", "https://seller.example.com/paid", "--markdown"], { fetch: fakeFetch(AUDIT_V2) });
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /- \*\*Scope:\*\* Payment challenge: 8 pass, 0 warn, 0 fail \| Optional discovery: 0 pass, 0 warn, 2 not-assessed \(endpoint-composite score\)/);
+  assert.match(r.stdout, /\| Check \| Scope \| Severity \| Message \| Suggested fix \|/);
+  assert.match(r.stdout, /\| well-known-x402 \| payment-challenge \| pass \| \/\.well-known\/x402 found\. \| Nothing to fix\. \|/);
+  assert.match(r.stdout, /\| agent-registration \| optional-discovery \| not-assessed \| No ERC-8004 identity configured\. \|  \|/);
+  assert.match(r.stdout, /_`not-assessed` optional-discovery checks earn 0 composite points and are informational, not payment-challenge failures\._/);
+});
+
+test("audit --markdown omits the not-assessed note when every row is assessed", async () => {
+  const noUnassessed = {
+    ...AUDIT_V2,
+    optionalDiscoveryFindings: { pass: 1, warn: 0, fail: 0, notAssessed: 0 },
+    findings: AUDIT_V2.findings.filter((f) => f.severity !== "not-assessed")
+  };
+  const r = await invoke(["audit", "https://seller.example.com/paid", "--markdown"], { fetch: fakeFetch(noUnassessed) });
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /\| Check \| Scope \| Severity \| Message \| Suggested fix \|/);
+  assert.doesNotMatch(r.stdout, /optional-discovery checks earn 0 composite points/);
+  assert.doesNotMatch(r.stdout, /\| not-assessed \|/);
+});
+
+test("prepay text keeps not-assessed optional discovery out of payment-risk reasons", async () => {
+  const r = await invoke(["prepay", "https://seller.example.com/paid"], { fetch: fakeFetch(PREPAY_V2) });
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /breakdown: Payment challenge: 8 pass, 0 warn, 0 fail \| Optional discovery: 0 pass, 0 warn, 2 not-assessed \(endpoint-composite score\)/);
+  // No warn/fail findings -> no `reasons:` block at all; the two not-assessed
+  // optional-discovery checks must not be turned into payment risk reasons.
+  assert.doesNotMatch(r.stdout, /^reasons:/m);
+  assert.match(r.stdout, /not assessed \(optional discovery — informational, 0 composite points, not a reason to block\):/);
+  assert.match(r.stdout, /\[optional-discovery\] agent-registration/);
+});
+
+test("prepay text shows payment-challenge fail in reasons, keeps not-assessed separate", async () => {
+  const r = await invoke(["prepay", "https://seller.example.com/paid"], { fetch: fakeFetch(PREPAY_V2_BLOCKED) });
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /breakdown: Payment challenge: 1 pass, 0 warn, 1 fail \| Optional discovery: 0 pass, 0 warn, 1 not-assessed \(endpoint-composite score\)/);
+  assert.match(r.stdout, /reasons:/);
+  assert.match(r.stdout, /\[\(payment-challenge\) fail\] http-402: Expected 402, got 200\./);
+  // The not-assessed row must not appear inside the reasons block.
+  const reasonsBlock = r.stdout.split("reasons:")[1].split("not assessed")[0];
+  assert.doesNotMatch(reasonsBlock, /agent-registration/);
+  assert.match(r.stdout, /not assessed \(optional discovery — informational, 0 composite points, not a reason to block\):/);
+});
+
+test("prepay text also reads scope fields from the top level of the envelope", async () => {
+  const topLevel = {
+    ...PREPAY_V2,
+    audit: { ...PREPAY_V2.audit, scoreScope: undefined, paymentChallengeFindings: undefined, optionalDiscoveryFindings: undefined,
+      findings: PREPAY_V2.audit.findings.map(({ scope, ...rest }) => rest) },
+    scoreScope: "endpoint-composite",
+    paymentChallengeFindings: { pass: 8, warn: 0, fail: 0, notAssessed: 0 },
+    optionalDiscoveryFindings: { pass: 0, warn: 0, fail: 0, notAssessed: 2 }
+  };
+  const r = await invoke(["prepay", "https://seller.example.com/paid"], { fetch: fakeFetch(topLevel) });
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /breakdown: Payment challenge: 8 pass, 0 warn, 0 fail \| Optional discovery: 0 pass, 0 warn, 2 not-assessed \(endpoint-composite score\)/);
+});
+
+test("legacy audit/prepay envelopes without scope fields stay byte-identical", async () => {
+  // The legacy fixtures in this file have no scoreScope / scope / breakdown
+  // objects; their rendered output must not gain any v2-only lines.
+  const a = await invoke(["audit", "https://seller.example.com/paid"], { fetch: fakeFetch(AUDIT) });
+  assert.equal(a.code, 0);
+  assert.doesNotMatch(a.stdout, /breakdown:/);
+  assert.doesNotMatch(a.stdout, /payment-challenge/);
+  assert.doesNotMatch(a.stdout, /not assessed/);
+  assert.match(a.stdout, /  \[pass\] http-402/);
+  assert.match(a.stdout, /  \[warn\] well-known-x402/);
+
+  const md = await invoke(["audit", "https://seller.example.com/paid", "--markdown"], { fetch: fakeFetch(AUDIT) });
+  assert.equal(md.code, 0);
+  assert.match(md.stdout, /\| Check \| Severity \| Message \| Suggested fix \|/);
+  assert.doesNotMatch(md.stdout, /\| Check \| Scope \|/);
+  assert.doesNotMatch(md.stdout, /Scope:\*\*/);
+
+  const p = await invoke(["prepay", "https://seller.example.com/paid"], { fetch: fakeFetch(PREPAY) });
+  assert.equal(p.code, 0);
+  assert.doesNotMatch(p.stdout, /breakdown:/);
+  assert.match(p.stdout, /  \[fail\] http-402: Expected 402, got 200\./);
+});
+
+test("derives scope counts from findings[] when the aggregate objects are absent", async () => {
+  const derived = {
+    ok: true, schema: "biu-x402-audit/v1", endpointUrl: "https://seller.example.com/paid", method: "POST",
+    grade: "A", score: 100, verdict: "good", summary: "solid",
+    scoreScope: "endpoint-composite",
+    findings: [
+      { id: "http-402", scope: "payment-challenge", severity: "pass", message: "ok" },
+      { id: "agent-registration", scope: "optional-discovery", severity: "not-assessed", message: "n/a" },
+      { id: "discovery-manifest", scope: "optional-discovery", severity: "not-assessed", message: "n/a" }
+    ]
+  };
+  const r = await invoke(["audit", "https://seller.example.com/paid"], { fetch: fakeFetch(derived) });
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /Payment challenge: 1 pass, 0 warn, 0 fail \| Optional discovery: 0 pass, 0 warn, 2 not-assessed \(endpoint-composite score\)/);
 });

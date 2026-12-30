@@ -1269,6 +1269,228 @@ class TestCli(unittest.TestCase):
             self.assertEqual(code, 2, repr(bad))
             self.assertTrue(err.startswith("biu-x402:"))
 
+    # -- v2 composite-scope audit contract ---------------------------------
+
+    AUDIT_V2 = {
+        "ok": True, "schema": "biu-x402-audit/v1",
+        "endpointUrl": "https://seller.example.com/paid", "method": "POST",
+        "checkedAt": "2026-12-30T08:00:00.000Z", "reachable": True,
+        "probe": {"httpStatus": 402}, "grade": "A", "score": 100,
+        "verdict": "good", "summary": "solid x402 hygiene",
+        "scoreScope": "endpoint-composite",
+        "paymentChallengeFindings": {"pass": 8, "warn": 0, "fail": 0, "notAssessed": 0},
+        "optionalDiscoveryFindings": {"pass": 0, "warn": 0, "fail": 0, "notAssessed": 2},
+        "recommendations": ["Run a paid Pre-Pay Guard deep check."],
+        "findings": [
+            {"id": "http-402", "scope": "payment-challenge", "severity": "pass",
+             "message": "Returned HTTP 402 cleanly.", "fix": "Nothing to fix."},
+            {"id": "well-known-x402", "scope": "payment-challenge", "severity": "pass",
+             "message": "/.well-known/x402 found."},
+            {"id": "agent-registration", "scope": "optional-discovery", "severity": "not-assessed",
+             "message": "No ERC-8004 identity configured."},
+            {"id": "discovery-manifest", "scope": "optional-discovery", "severity": "not-assessed",
+             "message": "No discovery manifest found."},
+        ],
+    }
+    AUDIT_V2_MIXED = {
+        **AUDIT_V2, "grade": "B", "score": 82, "verdict": "warn",
+        "paymentChallengeFindings": {"pass": 7, "warn": 1, "fail": 0, "notAssessed": 0},
+        "optionalDiscoveryFindings": {"pass": 0, "warn": 1, "fail": 0, "notAssessed": 1},
+        "findings": [
+            {"id": "http-402", "scope": "payment-challenge", "severity": "pass",
+             "message": "Returned HTTP 402 cleanly."},
+            {"id": "well-known-x402", "scope": "payment-challenge", "severity": "warn",
+             "message": "/.well-known/x402 missing.", "fix": "Publish the manifest."},
+            {"id": "x402-version", "scope": "optional-discovery", "severity": "warn",
+             "message": "x402Version header is non-standard."},
+            {"id": "agent-registration", "scope": "optional-discovery", "severity": "not-assessed",
+             "message": "No ERC-8004 identity configured."},
+        ],
+    }
+    PREPAY_V2 = {
+        "ok": True, "schema": "biu-prepay-decision/v1", "decision": "allow",
+        "grade": "A", "score": 100, "summary": "Looks safe to pay.",
+        "readOnly": True, "fundsMoved": False, "stored": False,
+        "audit": {
+            "verdict": "good",
+            "scoreScope": "endpoint-composite",
+            "paymentChallengeFindings": {"pass": 8, "warn": 0, "fail": 0, "notAssessed": 0},
+            "optionalDiscoveryFindings": {"pass": 0, "warn": 0, "fail": 0, "notAssessed": 2},
+            "findings": [
+                {"id": "http-402", "scope": "payment-challenge", "severity": "pass",
+                 "message": "Returned HTTP 402 cleanly."},
+                {"id": "agent-registration", "scope": "optional-discovery",
+                 "severity": "not-assessed", "message": "No ERC-8004 identity configured."},
+                {"id": "discovery-manifest", "scope": "optional-discovery",
+                 "severity": "not-assessed", "message": "No discovery manifest found."},
+            ],
+            "recommendations": ["Re-run after publishing a manifest."],
+        },
+    }
+    PREPAY_V2_BLOCKED = {
+        "ok": True, "schema": "biu-prepay-decision/v1", "decision": "block",
+        "grade": "F", "score": 14, "summary": "Do not pay yet.",
+        "readOnly": True, "fundsMoved": False, "stored": False,
+        "audit": {
+            "verdict": "risky",
+            "scoreScope": "endpoint-composite",
+            "paymentChallengeFindings": {"pass": 1, "warn": 0, "fail": 1, "notAssessed": 0},
+            "optionalDiscoveryFindings": {"pass": 0, "warn": 0, "fail": 0, "notAssessed": 1},
+            "findings": [
+                {"id": "http-402", "scope": "payment-challenge", "severity": "fail",
+                 "message": "Expected 402, got 200."},
+                {"id": "agent-registration", "scope": "optional-discovery",
+                 "severity": "not-assessed", "message": "No ERC-8004 identity configured."},
+            ],
+            "recommendations": ["Fix the failed checks."],
+        },
+    }
+
+    def test_audit_text_v2_breakdown_and_not_assessed_separation(self):
+        code, out, _ = self._run(["audit", "https://seller.example.com/paid"],
+                                 call=lambda *a, **k: self.AUDIT_V2)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "breakdown: Payment challenge: 8 pass, 0 warn, 0 fail | "
+            "Optional discovery: 0 pass, 0 warn, 2 not-assessed (endpoint-composite score)", out)
+        self.assertIn("[(payment-challenge) pass] http-402", out)
+        self.assertIn(
+            "not assessed (optional discovery — informational, 0 composite points, "
+            "not payment-challenge failures):", out)
+        self.assertIn("[optional-discovery] agent-registration: No ERC-8004 identity configured.", out)
+        self.assertNotIn("[fail]", out)
+        before = out.split("not assessed (optional discovery")[0]
+        self.assertNotIn("agent-registration", before)
+
+    def test_audit_text_v2_scope_tags_warnings(self):
+        code, out, _ = self._run(["audit", "https://seller.example.com/paid"],
+                                 call=lambda *a, **k: self.AUDIT_V2_MIXED)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "breakdown: Payment challenge: 7 pass, 1 warn, 0 fail | "
+            "Optional discovery: 0 pass, 1 warn, 1 not-assessed (endpoint-composite score)", out)
+        self.assertIn("[(payment-challenge) warn] well-known-x402", out)
+        self.assertIn("[(optional-discovery) warn] x402-version", out)
+        self.assertIn("fix: Publish the manifest.", out)
+        self.assertIn("not assessed (optional discovery", out)
+
+    def test_audit_markdown_v2_scope_column_and_note(self):
+        code, out, _ = self._run(["audit", "https://seller.example.com/paid", "--markdown"],
+                                 call=lambda *a, **k: self.AUDIT_V2)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "- **Scope:** Payment challenge: 8 pass, 0 warn, 0 fail | "
+            "Optional discovery: 0 pass, 0 warn, 2 not-assessed (endpoint-composite score)", out)
+        self.assertIn("| Check | Scope | Severity | Message | Suggested fix |", out)
+        self.assertIn("| well-known-x402 | payment-challenge | pass | /.well-known/x402 found. |  |", out)
+        self.assertIn(
+            "| agent-registration | optional-discovery | not-assessed | "
+            "No ERC-8004 identity configured. |  |", out)
+        self.assertIn(
+            "_`not-assessed` optional-discovery checks earn 0 composite points and "
+            "are informational, not payment-challenge failures._", out)
+
+    def test_audit_markdown_v2_note_omitted_when_all_assessed(self):
+        no_unassessed = {
+            **self.AUDIT_V2,
+            "optionalDiscoveryFindings": {"pass": 1, "warn": 0, "fail": 0, "notAssessed": 0},
+            "findings": [f for f in self.AUDIT_V2["findings"] if f["severity"] != "not-assessed"],
+        }
+        code, out, _ = self._run(["audit", "https://seller.example.com/paid", "--markdown"],
+                                 call=lambda *a, **k: no_unassessed)
+        self.assertEqual(code, 0)
+        self.assertIn("| Check | Scope | Severity | Message | Suggested fix |", out)
+        self.assertNotIn("optional-discovery checks earn 0 composite points", out)
+        self.assertNotIn("| not-assessed |", out)
+
+    def test_prepay_text_v2_keeps_not_assessed_out_of_reasons(self):
+        code, out, _ = self._run(["prepay", "https://seller.example.com/paid"],
+                                 call=lambda *a, **k: self.PREPAY_V2)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "breakdown: Payment challenge: 8 pass, 0 warn, 0 fail | "
+            "Optional discovery: 0 pass, 0 warn, 2 not-assessed (endpoint-composite score)", out)
+        self.assertNotIn("\nreasons:", out)
+        self.assertIn(
+            "not assessed (optional discovery — informational, 0 composite points, "
+            "not a reason to block):", out)
+        self.assertIn("[optional-discovery] agent-registration", out)
+
+    def test_prepay_text_v2_reasons_keep_fail_and_separate_not_assessed(self):
+        code, out, _ = self._run(["prepay", "https://seller.example.com/paid"],
+                                 call=lambda *a, **k: self.PREPAY_V2_BLOCKED)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "breakdown: Payment challenge: 1 pass, 0 warn, 1 fail | "
+            "Optional discovery: 0 pass, 0 warn, 1 not-assessed (endpoint-composite score)", out)
+        self.assertIn("reasons:", out)
+        self.assertIn("[(payment-challenge) fail] http-402: Expected 402, got 200.", out)
+        reasons_block = out.split("reasons:")[1].split("not assessed")[0]
+        self.assertNotIn("agent-registration", reasons_block)
+        self.assertIn(
+            "not assessed (optional discovery — informational, 0 composite points, "
+            "not a reason to block):", out)
+
+    def test_prepay_text_v2_scope_fields_at_top_level(self):
+        audit = {k: v for k, v in self.PREPAY_V2["audit"].items()
+                 if k not in ("scoreScope", "paymentChallengeFindings", "optionalDiscoveryFindings")}
+        audit["findings"] = [{k: v for k, v in f.items() if k != "scope"}
+                             for f in self.PREPAY_V2["audit"]["findings"]]
+        top = {**self.PREPAY_V2, "audit": audit,
+               "scoreScope": "endpoint-composite",
+               "paymentChallengeFindings": {"pass": 8, "warn": 0, "fail": 0, "notAssessed": 0},
+               "optionalDiscoveryFindings": {"pass": 0, "warn": 0, "fail": 0, "notAssessed": 2}}
+        code, out, _ = self._run(["prepay", "https://seller.example.com/paid"],
+                                 call=lambda *a, **k: top)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "breakdown: Payment challenge: 8 pass, 0 warn, 0 fail | "
+            "Optional discovery: 0 pass, 0 warn, 2 not-assessed (endpoint-composite score)", out)
+
+    def test_legacy_audit_and_prepay_stay_byte_identical(self):
+        code, out, _ = self._run(["audit", "https://seller.example.com/paid"],
+                                 call=lambda *a, **k: self.AUDIT)
+        self.assertEqual(code, 0)
+        self.assertNotIn("breakdown:", out)
+        self.assertNotIn("payment-challenge", out)
+        self.assertNotIn("not assessed", out)
+        self.assertIn("  [pass] http-402", out)
+        self.assertIn("  [warn] well-known-x402", out)
+
+        code, out, _ = self._run(["audit", "https://seller.example.com/paid", "--markdown"],
+                                 call=lambda *a, **k: self.AUDIT)
+        self.assertEqual(code, 0)
+        self.assertIn("| Check | Severity | Message | Suggested fix |", out)
+        self.assertNotIn("| Check | Scope |", out)
+        self.assertNotIn("**Scope:**", out)
+
+        code, out, _ = self._run(["prepay", "https://seller.example.com/paid"],
+                                 call=lambda *a, **k: self.PREPAY)
+        self.assertEqual(code, 0)
+        self.assertNotIn("breakdown:", out)
+        self.assertIn("  [fail] http-402: Expected 402.", out)
+
+    def test_derives_scope_counts_from_findings_when_aggregates_absent(self):
+        derived = {
+            "ok": True, "schema": "biu-x402-audit/v1",
+            "endpointUrl": "https://seller.example.com/paid", "method": "POST",
+            "grade": "A", "score": 100, "verdict": "good", "summary": "solid",
+            "scoreScope": "endpoint-composite",
+            "findings": [
+                {"id": "http-402", "scope": "payment-challenge", "severity": "pass", "message": "ok"},
+                {"id": "agent-registration", "scope": "optional-discovery",
+                 "severity": "not-assessed", "message": "n/a"},
+                {"id": "discovery-manifest", "scope": "optional-discovery",
+                 "severity": "not-assessed", "message": "n/a"},
+            ],
+        }
+        code, out, _ = self._run(["audit", "https://seller.example.com/paid"],
+                                 call=lambda *a, **k: derived)
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Payment challenge: 1 pass, 0 warn, 0 fail | "
+            "Optional discovery: 0 pass, 0 warn, 2 not-assessed (endpoint-composite score)", out)
+
 
 
 if __name__ == "__main__":

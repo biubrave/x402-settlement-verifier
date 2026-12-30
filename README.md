@@ -1,7 +1,7 @@
 # x402 settlement verifier
 
 Independent, read-only check that an x402 payment really settled on chain, instead of trusting the facilitator's `success: true`. [Official BIU website](https://usebiu.com/).
-[Vercel AI SDK integration](https://usebiu.com/vercel-ai-sdk.html).
+[Vercel AI SDK integration](https://usebiu.com/vercel-ai-sdk.html) · [Python agents integration](https://usebiu.com/python-agents.html).
 
 [![PyPI](https://img.shields.io/pypi/v/biu-x402.svg)](https://pypi.org/project/biu-x402/)
 
@@ -360,6 +360,22 @@ if (observation.status !== "checked") {
 ```
 
 The client does not discover a missing transaction hash, correlate invoices, deduplicate fulfillment or authorize retries. An `amount-only` result does not become an authorization-bound result merely because a quote ID is retained elsewhere. Finalized checks are asynchronous (~13 minutes on Base), not a synchronous release gate. Public RPC history and rate limits may prevent a live replay; the existing conformance-fixture tests remain offline, distinct from a live API call.
+
+## Runnable examples
+
+Three copy-paste, zero-dependency scripts run **100% offline** (no network, no wallet, no signing; synthetic proofs only). See also the [Vercel AI SDK](https://usebiu.com/vercel-ai-sdk.html) and [Python agents](https://usebiu.com/python-agents.html) integration pages.
+
+```bash
+node examples/seller-guard-node.mjs                                   # Node seller guard: settled 200, replayed 409, rejected 402
+PYTHONPATH=python python3 examples/seller-guard-asgi.py               # Python ASGI middleware demo: 200 / 409 / 402
+PYTHONPATH=python python3 examples/python-agent-tools.py              # inspect_x402_challenge + redacted summary + agent tool schemas
+```
+
+- [`examples/seller-guard-node.mjs`](examples/seller-guard-node.mjs) — `createX402SellerGuard` + `createMemoryReplayStore`, Express-style middleware, replay rejection demo.
+- [`examples/seller-guard-asgi.py`](examples/seller-guard-asgi.py) — `ASGIReplayGuardMiddleware` for FastAPI / Starlette (zero third-party deps).
+- [`examples/python-agent-tools.py`](examples/python-agent-tools.py) — `inspect_x402_challenge`, `format_redacted_summary`, and `create_agent_tools()` schemas for CrewAI / OpenAI Agents SDK / PydanticAI.
+
+Each exits `0` when the expected outcomes match. A `settled` verdict proves a finalized transfer, not invoice binding or service delivery.
 
 ## Python SDK (`python/biu_x402`)
 
