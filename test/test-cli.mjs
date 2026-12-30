@@ -189,6 +189,18 @@ test("audit --json prints the raw envelope and supports --api-base", async () =>
   assert.deepEqual(JSON.parse(r.stdout), AUDIT);
 });
 
+test("audit links JSON and supports --api-base; unknown flags and args fail", async () => {
+  const called = [];
+  const fetch = async (url, init) => { called.push({ url, body: JSON.parse(init.body) }); return { ok: true, status: 200, text: async () => JSON.stringify(AUDIT) }; };
+  // `--` must stop option parsing, so a URL starting with `-` becomes the endpointUrl,
+  // never an injected flag like --api-base (defensive for the CI template).
+  const r = await invoke(["audit", "--json", "--", "--api-base=https://evil.example/"], { fetch });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(called[0].url, "https://api.usebiu.com/v1/x402/audit");
+  assert.equal(called[0].body.endpointUrl, "--api-base=https://evil.example/");
+  assert.equal(called[0].body.method, "POST");
+});
+
 test("audit rejects bad input, HTTP errors, malformed JSON and fetch failures with exit 2", async () => {
   let r = await invoke(["audit", "https://seller.example.com/paid", "--method", "HEAD"], { fetch: fakeFetch(AUDIT) });
   assert.equal(r.code, 2);

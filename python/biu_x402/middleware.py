@@ -118,10 +118,18 @@ def build_replay_key(*, network: Optional[str], boundBy: Optional[str] = None,
       authorization nonce, otherwise
     * ``tx:<network>:<txHash>:<logIndex>``.
 
-    EVM hashes/addresses are lower-cased; Solana values keep their case.
+    Known network aliases ("base", "solana", "solana-mainnet", ...) canonicalize
+    to their CAIP-2 id so the same payment yields one key however the network was
+    spelled; unknown networks keep their string verbatim.  EVM hashes/addresses
+    are lower-cased; Solana values keep their case.
     Returns None when the settled result lacks the fields needed for a stable key.
     """
     canonical = _canonical_network(network)
+    # Known aliases ("base", "solana", "solana-mainnet", ...) collapse to their
+    # canonical CAIP-2 id so the same payment yields the same key regardless of
+    # alias spelling. Unknown/custom networks (e.g. a Solana Devnet CAIP-2) stay
+    # verbatim, case included.
+    key_network = canonical if canonical is not None else network
     solana = (isinstance(network, str) and network.startswith("solana:")) or (
         canonical is not None and canonical.startswith("solana:")
     )
@@ -134,9 +142,9 @@ def build_replay_key(*, network: Optional[str], boundBy: Optional[str] = None,
     if boundBy == "authorization" and authorizationNonce:
         if not network:
             return None
-        return f"authorization:{network}:{norm(payer) or ''}:{norm(authorizationNonce)}"
+        return f"authorization:{key_network}:{norm(payer) or ''}:{norm(authorizationNonce)}"
     if network and transaction and logIndex is not None:
-        return f"tx:{network}:{norm(transaction)}:{str(logIndex)}"
+        return f"tx:{key_network}:{norm(transaction)}:{str(logIndex)}"
     return None
 
 
