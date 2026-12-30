@@ -1,0 +1,49 @@
+# BIU x402 endpoint hygiene check — copy-paste GitHub Actions template.
+# READ-ONLY: calls the free BIU audit endpoint via the published CLI and writes a
+# markdown report to the job summary. No secrets, no wallet, no signing, no funds.
+# It checks endpoint x402 hygiene only — NOT proof of payment settlement or delivery.
+# The gate fails only on payment-challenge failures (or grade F); `not-assessed`
+# optional-discovery checks are informational and never fail the job.
+name: x402 endpoint audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      endpoint_url:
+        description: "HTTPS endpoint to audit"
+        required: true
+        type: string
+      method:
+        description: "HTTP method for the probe"
+        default: GET
+        type: choice
+        options: [GET, POST]
+  # push:
+  #   branches: [main]
+  # schedule:
+  #   - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Audit endpoint (markdown -> job summary)
+        env:
+          X402_ENDPOINT_URL: ${{ inputs.endpoint_url }}
+          X402_METHOD: ${{ inputs.method }}
+        run: npx --yes x402-settlement-verifier@0.5.1 audit --method "${X402_METHOD:-GET}" --markdown -- "$X402_ENDPOINT_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Gate on payment-challenge failures
+        env:
+          X402_ENDPOINT_URL: ${{ inputs.endpoint_url }}
+          X402_METHOD: ${{ inputs.method }}
+        run: |
+          npx --yes x402-settlement-verifier@0.5.1 audit --method "${X402_METHOD:-GET}" --json -- "$X402_ENDPOINT_URL" > audit.json
+          node -e 'const fs=require("fs");let a;try{a=JSON.parse(fs.readFileSync("audit.json","utf8"))}catch(e){console.log("audit JSON unreadable: "+(e&&e.message));process.exit(1)}if(!a||typeof a!=="object"){console.log("audit envelope is not an object");process.exit(1)}const pc=a.paymentChallengeFindings;let fails;if(pc!==undefined&&pc!==null){fails=pc.fail;if(!Number.isInteger(fails)||fails<0){console.log("payment-challenge fail count is not a non-negative integer: "+JSON.stringify(fails));process.exit(1)}}else{if(!Array.isArray(a.findings)){console.log("audit envelope lacks findings");process.exit(1)}fails=a.findings.filter(x=>x&&(x.scope||"payment-challenge")==="payment-challenge"&&x.severity==="fail").length}const g=typeof a.grade==="string"?a.grade:"";const gradeOk=/^[A-F][+-]?$/.test(g);const bad=a.ok!==true||a.reachable===false||fails>0||!gradeOk||g[0]==="F";console.log("ok: "+(a.ok===true)+"; reachable: "+(a.reachable!==false)+"; payment-challenge fails: "+fails+"; grade: "+(g||"(missing)"));process.exit(bad?1:0)'

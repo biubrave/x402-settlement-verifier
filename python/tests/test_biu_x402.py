@@ -54,6 +54,7 @@ from biu_x402.middleware import (  # noqa: E402
     MemoryReplayStore,
     X402SellerGuard,
 )
+from biu_x402.chains import _canonical_network  # noqa: E402
 
 USDC_8453 = CIRCLE_USDC_BY_NETWORK["eip155:8453"]
 USDC_84532 = CIRCLE_USDC_BY_NETWORK["eip155:84532"]
@@ -704,6 +705,74 @@ class TestSellerGuard(unittest.TestCase):
                              authorizationNonce="0xAB", payer="0xCC"),
             "authorization:eip155:8453:0xcc:0xab")
         self.assertIsNone(build_replay_key(network="eip155:8453", boundBy="tx"))
+
+    def test_replay_key_canonicalizes_network_aliases(self):
+        # base alias == canonical Base CAIP-2 id, in both key modes (Hark P3).
+        tx_base = build_replay_key(network="base", boundBy="tx",
+                                   transaction="0xAA", logIndex=2)
+        tx_canon = build_replay_key(network="eip155:8453", boundBy="tx",
+                                    transaction="0xAA", logIndex=2)
+        self.assertEqual(tx_base, tx_canon)
+        self.assertEqual(tx_base, "tx:eip155:8453:0xaa:2")
+        auth_base = build_replay_key(network="base", boundBy="authorization",
+                                     authorizationNonce="0xAB", payer="0xCC")
+        auth_canon = build_replay_key(network="eip155:8453", boundBy="authorization",
+                                      authorizationNonce="0xAB", payer="0xCC")
+        self.assertEqual(auth_base, auth_canon)
+        self.assertEqual(auth_base, "authorization:eip155:8453:0xcc:0xab")
+
+    def test_replay_key_solana_aliases_match_and_preserve_base58_case(self):
+        sol_tx = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb"
+        sol_nonce = "0xAbCdEf0123456789AbCdEf0123456789AbCdEf0123456789AbCdEf0123456789"
+        nets = ("solana", "solana-mainnet", SOLANA_NETWORK)
+        tx_keys = [
+            build_replay_key(network=net, boundBy="tx", transaction=sol_tx, logIndex=3)
+            for net in nets
+        ]
+        self.assertEqual(tx_keys[0], "tx:" + SOLANA_NETWORK + ":" + sol_tx + ":3")
+        self.assertEqual(tx_keys[0], tx_keys[1])
+        self.assertEqual(tx_keys[1], tx_keys[2])
+        auth_keys = [
+            build_replay_key(network=net, boundBy="authorization",
+                             authorizationNonce=sol_nonce, payer=sol_tx)
+            for net in nets
+        ]
+        self.assertEqual(auth_keys[0], "authorization:" + SOLANA_NETWORK + ":" + sol_tx + ":" + sol_nonce)
+        self.assertEqual(auth_keys[0], auth_keys[1])
+        self.assertEqual(auth_keys[1], auth_keys[2])
+
+    def test_replay_key_unknown_network_keeps_string_and_case(self):
+        devnet = "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        sol_tx = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb"
+        key = build_replay_key(network=devnet, boundBy="tx",
+                               transaction=sol_tx, logIndex=3)
+        self.assertEqual(key, "tx:" + devnet + ":" + sol_tx + ":3")
+        self.assertIn(sol_tx, key)
+
+    def test_replay_key_empty_and_missing_network_is_none(self):
+        tx = "0x" + "bb" * 32
+        nonce = "0x" + "cc" * 32
+        payer = "0x" + "aa" * 20
+        for network in ("", None):
+            self.assertIsNone(build_replay_key(network=network, boundBy="tx",
+                                               transaction=tx, logIndex=1))
+            self.assertIsNone(build_replay_key(network=network, boundBy="authorization",
+                                               authorizationNonce=nonce, payer=payer))
+
+    def test_replay_key_mixed_case_and_padded_aliases_stay_verbatim_like_js(self):
+        tx = "0x" + "bb" * 32
+        for net in ("Base", "BASE", "SOLANA", "Solana", " base ", "   "):
+            key = build_replay_key(network=net, boundBy="tx", transaction=tx, logIndex=1)
+            self.assertEqual(key, f"tx:{net}:{tx}:1")
+
+    def test_replay_key_log_index_zero_is_valid(self):
+        tx = "0x" + "bb" * 32
+        canonical_base = _canonical_network("base")
+        expected = "tx:" + canonical_base + ":" + tx.lower() + ":0"
+        self.assertEqual(build_replay_key(network="base", boundBy="tx",
+                                          transaction=tx, logIndex=0), expected)
+        self.assertEqual(build_replay_key(network="base", boundBy="tx",
+                                          transaction=tx, logIndex="0"), expected)
 
 
 class TestDecodeProof(unittest.TestCase):

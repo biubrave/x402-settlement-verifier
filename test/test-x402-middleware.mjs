@@ -78,21 +78,70 @@ test("buildReplayKey: Solana preserves case", () => {
   assert.equal(key, `tx:${solNet}:${solTx}:3`);
 });
 
-/* Solana v1 short-name aliases canonicalize for replay-key Solana case-preservation. */
-test("buildReplayKey: solana-mainnet alias keeps original alias string in key", () => {
-  const key = buildReplayKey({ network: "solana-mainnet", boundBy: "amount-only", transaction: "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb", logIndex: "3" });
-  assert.equal(key, `tx:solana-mainnet:5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb:3`);
+/* Network aliases canonicalize to one replay key, so the same payment never
+ * escapes the guard by re-spelling the network (Hark P3). */
+test("buildReplayKey: base alias and canonical Base id give the same key (tx + authorization)", () => {
+  const txBase = buildReplayKey({ network: "base", boundBy: "amount-only", transaction: TX, logIndex: "0x2" });
+  const txCanonical = buildReplayKey({ network: NETWORK, boundBy: "amount-only", transaction: TX, logIndex: "0x2" });
+  assert.equal(txBase, txCanonical);
+  assert.equal(txBase, `tx:${NETWORK}:${TX}:0x2`);
+
+  const authBase = buildReplayKey({ network: "base", boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER });
+  const authCanonical = buildReplayKey({ network: NETWORK, boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER });
+  assert.equal(authBase, authCanonical);
+  assert.equal(authBase, `authorization:${NETWORK}:${PAYER}:${NONCE}`);
 });
 
-test("buildReplayKey: solana alias keeps original alias string in key", () => {
-  const key = buildReplayKey({ network: "solana", boundBy: "amount-only", transaction: "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb", logIndex: "4" });
-  assert.equal(key, `tx:solana:5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb:4`);
+test("buildReplayKey: solana / solana-mainnet / Solana CAIP-2 give the same key, Base58 case preserved", () => {
+  const SOL = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
+  const solTx = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb";
+  const keys = ["solana", "solana-mainnet", SOL].map(network =>
+    buildReplayKey({ network, boundBy: "amount-only", transaction: solTx, logIndex: "3" }));
+  assert.equal(keys[0], `tx:${SOL}:${solTx}:3`);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(keys[1], keys[2]);
+
+  const authKeys = ["solana", "solana-mainnet", SOL].map(network =>
+    buildReplayKey({ network, boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER }));
+  assert.equal(authKeys[0], authKeys[1]);
+  assert.equal(authKeys[1], authKeys[2]);
+  // Base58 authorization nonce/payer keep their case on Solana.
+  assert.equal(authKeys[0], `authorization:${SOL}:${PAYER}:${NONCE}`);
+});
+
+test("buildReplayKey: unknown custom network stays verbatim with Base58 case preserved", () => {
+  const devnet = "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1";
+  const solTx = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb";
+  const key = buildReplayKey({ network: devnet, boundBy: "amount-only", transaction: solTx, logIndex: "3" });
+  assert.equal(key, `tx:${devnet}:${solTx}:3`);
+  assert.ok(key.includes(solTx), "unknown-network Base58 transaction must not be lower-cased");
 });
 
 test("buildReplayKey: returns null when settled result lacks fields", () => {
   assert.equal(buildReplayKey({ network: NETWORK, boundBy: "amount-only", transaction: TX, logIndex: null }), null);
   assert.equal(buildReplayKey({ network: NETWORK, boundBy: "authorization", authorizationNonce: null, payer: PAYER }), null);
   assert.equal(buildReplayKey({ network: null, boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER }), null);
+  // Empty / undefined network never yields a key in either branch.
+  assert.equal(buildReplayKey({ network: "", boundBy: "amount-only", transaction: TX, logIndex: "1" }), null);
+  assert.equal(buildReplayKey({ network: "", boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER }), null);
+  assert.equal(buildReplayKey({ network: undefined, boundBy: "amount-only", transaction: TX, logIndex: "1" }), null);
+  assert.equal(buildReplayKey({ network: null, boundBy: "amount-only", transaction: TX, logIndex: "1" }), null);
+});
+
+test("buildReplayKey: mixed/uppercase aliases stay verbatim (no silent case folding)", () => {
+  // JS canonicalNetwork is exact-match; same as Python. Unknown spelling keeps its
+  // own case (a distinct key, not a silently-collided one).
+  for (const net of ["Base", "BASE", "SOLANA", "Solana", " base "]) {
+    const key = buildReplayKey({ network: net, boundBy: "tx", transaction: TX, logIndex: "1" });
+    assert.equal(key, `tx:${net}:${TX}:1`);
+  }
+});
+
+test("buildReplayKey: logIndex 0 and numeric 0 are valid keys (not dropped as falsy)", () => {
+  const k0 = buildReplayKey({ network: NETWORK, boundBy: "tx", transaction: TX, logIndex: 0 });
+  assert.equal(k0, `tx:${NETWORK}:${TX}:0`);
+  const ks = buildReplayKey({ network: NETWORK, boundBy: "tx", transaction: TX, logIndex: "0" });
+  assert.equal(ks, `tx:${NETWORK}:${TX}:0`);
 });
 
 /* ---------- replay store ---------- */

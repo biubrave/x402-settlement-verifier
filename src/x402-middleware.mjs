@@ -185,19 +185,26 @@ const defaultVerifier = options => (options.mode === "hosted"
 /* Build the canonical replay key for a settled proof:
  *   authorization:<network>:<payer>:<nonce>  when bound by an EIP-3009 authorization nonce,
  *   tx:<network>:<txHash>:<logIndex>         otherwise (transaction + log index).
- * EVM hashes/addresses are lower-cased; Solana values keep their case.
+ * Known network aliases ("base", "solana", "solana-mainnet", ...) canonicalize to their
+ * CAIP-2 id so the same payment yields one key however the network was spelled; unknown
+ * networks keep their string verbatim. EVM hashes/addresses are lower-cased; Solana
+ * values keep their case.
  * Returns null when the settled result lacks the fields needed for a stable key. */
 export function buildReplayKey({ network, boundBy, authorizationNonce, payer, transaction, logIndex }) {
   const canonical = canonicalNetwork(network);
+  // Known aliases ("base", "solana", "solana-mainnet", ...) collapse to their canonical
+  // CAIP-2 id so the same payment yields the same key regardless of alias spelling.
+  // Unknown/custom networks (e.g. a Solana Devnet CAIP-2) stay verbatim, case included.
+  const keyNetwork = canonical ?? network;
   const solana = (typeof network === "string" && network.startsWith("solana:")) ||
     (canonical !== null && canonical.startsWith("solana:"));
   const norm = v => (solana ? v : typeof v === "string" ? v.toLowerCase() : v);
   if (boundBy === "authorization" && authorizationNonce) {
     if (!network) return null;
-    return `authorization:${network}:${payer ? norm(payer) : ""}:${norm(authorizationNonce)}`;
+    return `authorization:${keyNetwork}:${payer ? norm(payer) : ""}:${norm(authorizationNonce)}`;
   }
   if (network && transaction && logIndex !== undefined && logIndex !== null) {
-    return `tx:${network}:${norm(transaction)}:${String(logIndex)}`;
+    return `tx:${keyNetwork}:${norm(transaction)}:${String(logIndex)}`;
   }
   return null;
 }

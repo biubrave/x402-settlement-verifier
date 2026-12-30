@@ -220,6 +220,14 @@ npx x402-settlement-verifier redact < result.json                              #
 
 Flags: `--method GET|POST`, `--api-base URL`, `--json` (raw envelope), `--protocol auto|x402|solana|usdc` (verify; default `auto` = unified `/v1/verify`), `--redact` (verify; requests a `biu-redacted-evidence/v1` envelope), `--agent-id ID` (prepay), `--file PATH` (redact). `verify` prints `formatRedactedSummary` by default — no full hash or address in terminal output. Exit `0` = check ran, `2` = invalid input / HTTP error. HTTP 200 means the check ran, not that payment settled; `pending` / `unavailable` / `contradictory` are not proof of non-payment.
 
+### CI check (GitHub Actions)
+
+[`examples/github-action-x402-audit.yml`](examples/github-action-x402-audit.yml) is a copy-paste, read-only workflow that runs the pinned CLI (`npx x402-settlement-verifier@ audit --method "$X402_METHOD" --markdown -- "$X402_ENDPOINT_URL"`) and writes the report to `$GITHUB_STEP_SUMMARY`.
+
+- `workflow_dispatch` inputs: `endpoint_url` and `method` (`GET`/`POST`); both are passed through `env:` (never interpolated into `run:`), the URL follows `--`, and permissions are `contents: read` only.
+- The gate fails closed: it fails when the audit did not run (`ok !== true`), the endpoint was unreachable (`reachable === false`), `paymentChallengeFindings.fail` is not a non-negative integer, the fail count is `> 0`, or the grade is missing / unknown / `F`. `not-assessed` optional-discovery checks stay informational.
+- No secrets, no wallet signing, no `curl | sh` — endpoint hygiene only, not proof of payment, settlement or delivery.
+
 ## Usage
 
 ```js
