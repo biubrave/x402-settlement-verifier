@@ -81,14 +81,39 @@ export interface VercelAiHelpers<TTool = unknown> {
   jsonSchema: (schema: JsonSchemaObject) => unknown;
 }
 
-/** Vercel AI SDK (v4/v5): pass `tool` and `jsonSchema` from `"ai"`. Returns a ToolSet
- * object keyed by tool name. */
+// The adapter passes a structured clone, so JSON Schema arrays are mutable.
+type MutableSchema<T> = { -readonly [K in keyof T]: MutableSchema<T[K]> };
+
+// Preserve the SDK's schema brand. We call jsonSchema without a custom validator.
+type InputSchema<S, I> = Omit<S, "_type" | "validate"> & { _type: I };
+type VercelTool<S, I, O> = {
+  description: string;
+  inputSchema: InputSchema<S, I>;
+  parameters: InputSchema<S, I>;
+  execute: (input: I, options?: unknown) => Promise<O>;
+};
+
+/** Custom helpers may return their own tool type. */
 export declare function toVercelAiTools<TTool = unknown>(
   helpers: VercelAiHelpers<TTool>,
   options?: AgentToolOptions,
 ): {
   verify_x402_settlement: TTool;
   inspect_x402_challenge: TTool;
+};
+
+/** Vercel AI SDK v4–v7. Infer the schema from jsonSchema because the last tool overload uses never. */
+export declare function toVercelAiTools<
+  J extends (schema: MutableSchema<JsonSchemaObject>) => { _type: unknown; jsonSchema: unknown }
+>(
+  helpers: {
+    jsonSchema: J;
+    tool: (definition: VercelTool<ReturnType<J>, unknown, unknown>) => { inputSchema: unknown } | { parameters: unknown };
+  },
+  options?: AgentToolOptions,
+): {
+  verify_x402_settlement: VercelTool<ReturnType<J>, X402ToolInput, VerifyToolResult>;
+  inspect_x402_challenge: VercelTool<ReturnType<J>, InspectToolInput, InspectToolResult>;
 };
 
 /** Helpers injected from `@langchain/core/tools`. */
