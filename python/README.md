@@ -4,7 +4,7 @@ Zero-dependency Python 3.10+ SDK for the [BIU x402 settlement verifier](https://
 
 Pure standard library (`urllib`, `json`, `base64`, `decimal`, `ipaddress`, `threading`, `time`). Read-only: holds no keys, moves no funds, stores nothing.
 
-Every HTTP request sends a clean `User-Agent: biu-x402-python/0.1.2 (+https://usebiu.com)` (override with the `user_agent=` argument), `Accept: application/json` and `Content-Type: application/json`. No browser `Origin` header is ever sent (the live API rejects browser-origin requests and bare `Python-urllib` at the edge).
+Every HTTP request sends a clean `User-Agent: biu-x402-python/0.1.3 (+https://usebiu.com)` (override with the `user_agent=` argument), `Accept: application/json` and `Content-Type: application/json`. No browser `Origin` header is ever sent (the live API rejects browser-origin requests and bare `Python-urllib` at the edge).
 
 ## Install
 
@@ -175,4 +175,4 @@ uv run --python 3.10 python -m unittest discover -s python/tests -v
 
 Releases are published by `.github/workflows/publish-pypi.yml` with PyPI OIDC Trusted Publishing — no `PYPI_API_TOKEN` or repository secret is stored.
 One-time PyPI setup (*Your projects → Publishing → Add a new pending publisher*): PyPI Project Name `biu-x402`, Owner `biubrave`, Repository `x402-settlement-verifier`, Workflow `publish-pypi.yml`, Environment left empty.
-Maintainers bump `version` in `python/pyproject.toml` (and `SDK_VERSION` in `python/biu_x402/client.py`), then run the workflow (default `dry_run: true` only tests/builds) or publish a GitHub release.
+Maintainers bump `version` in `python/pyproject.toml`, `__version__` in `python/biu_x402/__init__.py` and `SDK_VERSION` in `python/biu_x402/client.py`, then run the workflow (default `dry_run: true` only tests/builds) or publish a GitHub release.

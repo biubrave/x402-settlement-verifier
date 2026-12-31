@@ -412,7 +412,7 @@ res = biu_verify_payment({"network": "eip155:8453", "payTo": "0x…", "amount": 
 # protocol="auto" routes to the unified multi-protocol POST /v1/verify (x402 / Solana / Tempo MPP / L402)
 ```
 
-Every request sends `User-Agent: biu-x402-python/0.1.2 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
+Every request sends `User-Agent: biu-x402-python/0.1.3 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
 
 It also ships the buyer-side `inspect_x402_challenge` guard, the seller-side `X402SellerGuard` / `MemoryReplayStore` replay guard, a zero-dependency ASGI middleware (`ASGIReplayGuardMiddleware`, works with FastAPI/Starlette) and `create_agent_tools()` for the two super-tools. Tests: `python3 -m unittest discover -s python/tests -v`. See [`python/README.md`](python/README.md).
 

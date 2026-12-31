@@ -51,7 +51,7 @@ PREPAY_CHECK_PATH = "/v1/prepay/check"
 PREPAY_AUDIT_PATH = "/v1/x402/audit"
 UNIFIED_VERIFY_PATH = "/v1/verify"
 
-SDK_VERSION = "0.1.2"
+SDK_VERSION = "0.1.3"
 DEFAULT_USER_AGENT = f"biu-x402-python/{SDK_VERSION} (+https://usebiu.com)"
 
 # Live server contract: `method` must be GET or POST. HEAD is rejected with
