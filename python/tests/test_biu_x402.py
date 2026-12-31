@@ -1070,6 +1070,12 @@ class TestRedactEvidence(unittest.TestCase):
         self.assertIsNone(_FULL_HEX40.search(text), f"{label}: full 42-char address leaked")
         self.assertIsNone(_ISO_SECONDS.search(text), f"{label}: exact ISO seconds leaked")
 
+    def test_network_drops_misplaced_identifiers(self):
+        for network in (_PAYER, _TX, _SOL_PUBKEY, "solana:" + _SOL_PUBKEY, "base:" + _PAYER):
+            self.assertEqual(redact_evidence({"network": network})["network"], "")
+        for network in ("base-sepolia", "solana", _SOL_NETWORK, "eip155:8453", "eip155:10"):
+            self.assertEqual(redact_evidence({"network": network})["network"], network)
+
     def test_strips_full_hashes_and_keeps_verdict_fields(self):
         before = json.dumps(_SETTLED, sort_keys=True)
         r = redact_evidence(_SETTLED)

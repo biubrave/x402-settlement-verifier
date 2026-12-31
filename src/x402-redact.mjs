@@ -19,6 +19,8 @@
  * readOnly: true, fundsMoved: false and an explicit privacy notice.
  * Everything else in the input is dropped, never copied through. */
 
+import { CIRCLE_USDC_BY_NETWORK } from "./x402-chains.mjs";
+
 export const REDACTED_SCHEMA = "biu-redacted-evidence/v1";
 
 export const REDACTED_PRIVACY_NOTICE =
@@ -165,13 +167,9 @@ export function redactEvidence(result) {
 
   const verdict = typeof result.verdict === "string" ? scrubRedactedText(result.verdict.trim()) : null;
   const reason = typeof result.reason === "string" ? scrubRedactedText(result.reason.trim()) : null;
-  /* Network is a public CAIP-2 chain id (e.g. the Solana mainnet id is a
-   * well-known chain reference, not a counterparty key), so it is kept
-   * verbatim when it looks like one; anything else is scrubbed. */
+  // Only known chain identifiers are safe to copy verbatim into a public receipt.
   const rawNetwork = typeof result.network === "string" ? result.network.trim() : "";
-  const network = rawNetwork.length <= 64
-    ? (/^[A-Za-z0-9:._-]+$/.test(rawNetwork) ? rawNetwork : scrubRedactedText(rawNetwork))
-    : scrubRedactedText(rawNetwork.slice(0, 64));
+  const network = Object.hasOwn(CIRCLE_USDC_BY_NETWORK, rawNetwork) ? rawNetwork : "";
   const boundBy = typeof result.boundBy === "string" ? scrubRedactedText(result.boundBy.trim()) : null;
 
   const amount = pickScalar(evidence.amount, result.amount);

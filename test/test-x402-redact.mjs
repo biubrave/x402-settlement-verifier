@@ -218,3 +218,12 @@ test("fixture control: real recorded transaction from conformance fixture redact
 test("redactEvidence rejects non-object input", () => {
   for (const bad of [null, undefined, "x", 42, []]) assert.throws(() => redactEvidence(bad), TypeError);
 });
+
+test("redacted receipt network accepts public chain IDs and drops misplaced identifiers", () => {
+  for (const network of [PAYER, TX, SOL_PUBKEY, "solana:" + SOL_PUBKEY, "base:" + PAYER]) {
+    assert.equal(redactEvidence({ network }).network, "");
+  }
+  for (const network of ["base-sepolia", "solana", SOL_NETWORK, "eip155:8453", "eip155:10"]) {
+    assert.equal(redactEvidence({ network }).network, network);
+  }
+});
