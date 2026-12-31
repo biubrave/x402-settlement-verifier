@@ -23,9 +23,11 @@ export interface VerifyViaFreeApiOptions {
   fetcher?: FetchLike;
   /** Request timeout in milliseconds (default 20000). */
   timeoutMs?: number;
+  /** Allow one delayed retry for an explicit BIU 429 within timeoutMs (default false). */
+  retryRateLimit?: boolean;
 }
 
-/** Make one illustrative HTTP call to the free verify endpoint. HTTP 200 means the check
+/** Make a read-only HTTP call to the free verify endpoint. HTTP 200 means the check
  * ran, not that the payment settled. Never throws for transport errors. */
 export declare function verifyViaFreeApi(
   request: X402HttpVerifyRequest,

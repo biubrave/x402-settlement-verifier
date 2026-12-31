@@ -134,3 +134,67 @@ test("a slow request is aborted by the actual timeout signal", async () => {
     assert.match(observation.error, /^TimeoutError:/);
   } finally { clearInterval(keepAlive); }
 });
+
+const limited = (scope, retryAfter = "60", code = "RATE_LIMITED", status = 429) =>
+  response({ ok: false, code, scope }, status, { "retry-after": retryAfter });
+
+for (const scope of ["client", "edge"]) {
+  test(`BIU 429 ${scope} preserves the full delay by default and when over budget`, async () => {
+    for (const retryRateLimit of [false, true]) {
+      let calls = 0;
+      const obs = await verifyViaFreeApi(SEPOLIA_SAMPLE, {
+        retryRateLimit, fetcher: async () => { calls++; return limited(scope); },
+      });
+      assert.equal(calls, 1);
+      assert.equal(obs.httpStatus, 429);
+      assert.equal(obs.scope, scope);
+      assert.equal(obs.retryAfter, "60");
+      assert.equal(obs.result, null);
+    }
+  });
+}
+
+test("explicit retry reuses the read-only body and signal exactly once, even on another 429", async () => {
+  for (const success of [false, true]) {
+    const calls = [];
+    const request = { ...SEPOLIA_SAMPLE };
+    const obs = await verifyViaFreeApi(request, { retryRateLimit: true, fetcher: async (url, init) => {
+      calls.push({ url, ...init });
+      request.amount = "2";
+      return success && calls.length === 2 ? response(envelope("pending")) : limited("edge", "0");
+    } });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].url, FREE_ENDPOINT);
+    assert.deepEqual(calls[1], calls[0]);
+    assert.equal(calls[1].signal, calls[0].signal);
+    assert.equal(calls[1].body, JSON.stringify(SEPOLIA_SAMPLE));
+    assert.deepEqual(Object.keys(calls[1].headers).sort(), ["accept", "content-type"]);
+    assert.equal(obs.scope, success ? null : "edge");
+    assert.equal(obs.status, success ? "checked" : "http-error");
+  }
+});
+
+test("non-200, non-BIU and malformed errors never settle or trigger retries", async () => {
+  for (const item of [response(envelope("settled"), 202), limited("client", "0", "OTHER"),
+    limited("other", "0"), limited("client", "-2"), limited("client", "0.5"), limited("edge", "999999999"),
+    new Response("oops", {status:429}), ...[402,403,503].map(s => limited("edge", "0", "RATE_LIMITED", s))]) {
+    let calls = 0;
+    const obs = await verifyViaFreeApi(SEPOLIA_SAMPLE, {
+      retryRateLimit: true, fetcher: async () => { calls++; return item; },
+    });
+    assert.equal(calls, 1);
+    assert.equal(obs.result, null);
+    assert.equal(obs.status, "http-error");
+  }
+});
+
+test("retry transport failure clears the first 429 metadata", async () => {
+  let calls = 0;
+  const obs = await verifyViaFreeApi(SEPOLIA_SAMPLE, { retryRateLimit: true, fetcher: async () => {
+    if (++calls === 1) return limited("client", "0");
+    throw new TypeError("offline");
+  } });
+  assert.equal(calls, 2);
+  assert.equal(obs.status, "request-error");
+  for (const key of ["scope", "cfRay", "retryAfter", "httpStatus", "result"]) assert.equal(obs[key], null);
+});

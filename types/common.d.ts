@@ -314,6 +314,8 @@ export interface FreeApiObservation {
   readonly httpStatus: number | null;
   readonly cfRay: string | null;
   readonly retryAfter: string | null;
+  /** Present only for a recognized BIU HTTP 429, otherwise null. */
+  readonly scope?: "client" | "edge" | null;
   readonly status: "checked" | "http-error" | "invalid-response" | "request-error";
   readonly result: FreeApiEnvelope | null;
   readonly error?: string;

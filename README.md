@@ -352,6 +352,8 @@ case=exact-amount     httpStatus=200 status=checked verdict=settled  boundBy=aut
 case=amount-plus-one httpStatus=200 status=checked verdict=rejected                        matched=true
 ```
 
+The hosted `verifyViaFreeApi` helper returns `httpStatus`, `scope` (BIU `client` or `edge`), and the raw `retryAfter` header. Default calls make one attempt. For one optional read-only retry, use `verifyViaFreeApi(terms, { retryRateLimit: true, timeoutMs: 75000 })`. Only a BIU 429 with code `RATE_LIMITED`, recognized scope and integer delay in seconds qualifies. The entire delay plus jitter must fit the remaining budget. A 60 s wait exceeds the default 20 s, so queue the check for later. Never retry payment. The direct RPC verifier has a separate provider policy.
+
 Actual output is newline-delimited JSON containing the request, check time, HTTP status, Cloudflare Ray if present, and full verifier response. Exit code 0 means both expected outcomes matched; any other outcome exits 1. A 20-second timeout, redirects, malformed response or HTTP error stops the replay without a retry or payment. `pending`, `unavailable` and `contradictory` remain inconclusive. This is our historical fixture, not an external customer transaction, order association or delivery proof.
 
 To reuse just the HTTP call with an **already-known** transaction:

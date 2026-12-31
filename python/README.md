@@ -29,6 +29,10 @@ python -m biu_x402 redact < result.json                               # offline:
 
 After `pip install biu-x402` the same commands are available as `biu-x402`. Flags: `--method GET|POST`, `--api-base URL`, `--json` (raw envelope), `--protocol auto|x402|solana|usdc` (verify; default `auto` = unified `/v1/verify`, the only endpoint that accepts `--redact`'s `privacyMode`), `--redact`, `--agent-id ID` (prepay), `--file PATH` (redact). `verify` prints `format_redacted_summary` by default. Exit `0` = check ran, `2` = invalid input / HTTP error. HTTP 200 means the check ran, not that payment settled; `pending` / `unavailable` / `contradictory` are not proof of non-payment.
 
+## Rate limits on the free verifier
+
+Catch `BiuClientError` and inspect `status`, `scope` (BIU `client` or `edge`) and `retry_after` (seconds, if known). By default there is one attempt. Only `biu_verify_payment(payload, retry_rate_limit=True, timeout=75)` opts into one retry on the official API after a recognized BIU `RATE_LIMITED` 429 with an integer delay and known scope. The wait plus jitter must fit the remaining budget. The default 15 seconds cannot fit a 60-second delay. Queue a later read-only check without resubmitting payment. Only HTTP 200 can return a result. Inspect its verdict separately.
+
 ## The two unified super-tools
 
 ```python
