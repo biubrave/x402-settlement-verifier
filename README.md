@@ -294,7 +294,7 @@ A `settled` result carries `boundBy` so the rule that produced the verdict is le
 
 ## MCP tool
 
-`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `authorizationNonce`, `transaction`, `paymentResponse`). The official public endpoint serves it at `POST https://api.usebiu.com/mcp` (Streamable HTTP, stateless JSON responses; [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.biubrave%2Fbiu/versions/latest) `io.github.biubrave/biu` `v0.1.1`).
+`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `authorizationNonce`, `transaction`, `paymentResponse`). The official public endpoint serves it at `POST https://api.usebiu.com/mcp` (Streamable HTTP, stateless JSON responses; [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.biubrave%2Fbiu/versions/latest) `io.github.biubrave/biu` `v0.1.2`).
 
 ## Structured logs
 
@@ -400,7 +400,7 @@ res = biu_verify_payment({"network": "eip155:8453", "payTo": "0x…", "amount": 
 # protocol="auto" routes to the unified multi-protocol POST /v1/verify (x402 / Solana / Tempo MPP / L402)
 ```
 
-Every request sends `User-Agent: biu-x402-python/0.1.1 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
+Every request sends `User-Agent: biu-x402-python/0.1.2 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
 
 It also ships the buyer-side `inspect_x402_challenge` guard, the seller-side `X402SellerGuard` / `MemoryReplayStore` replay guard, a zero-dependency ASGI middleware (`ASGIReplayGuardMiddleware`, works with FastAPI/Starlette) and `create_agent_tools()` for the two super-tools. Tests: `python3 -m unittest discover -s python/tests -v`. See [`python/README.md`](python/README.md).
 

@@ -60,7 +60,7 @@ test("no example reaches the network: the Python tool handlers are never invoked
 /* ---------- examples/github-action-x402-audit.yml (CI template, offline checks) ---------- */
 
 const WORKFLOW_PATH = join(ROOT, "examples", "github-action-x402-audit.yml");
-const PINNED_CLI = "x402-settlement-verifier@0.5.1";
+const PINNED_CLI = "x402-settlement-verifier@0.5.2";
 
 test("CI template: exists, concise, read-only, pinned CLI, no secrets or remote pipe", () => {
   assert.ok(existsSync(WORKFLOW_PATH), "examples/github-action-x402-audit.yml must exist");
