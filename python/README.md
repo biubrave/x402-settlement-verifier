@@ -55,7 +55,8 @@ res = biu_verify_payment(
                        # | mpp-charge | mpp-session | l402-proof | l402-invoice
 )
 if res["verdict"] == "settled":
-    ...               # release the paid resource
+    # Compare the reference, original terms, finality and log index before recording an event.
+    ...               # Check order association, duplicate claims and delivery separately.
 elif res["verdict"] in ("pending", "unavailable", "contradictory"):
     ...               # NOT proof of non-payment — do not auto-repay
 elif res["verdict"] == "rejected":

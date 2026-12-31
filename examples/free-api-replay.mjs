@@ -81,6 +81,48 @@ export async function verifyViaFreeApi(request, { fetcher = globalThis.fetch, ti
   }
 }
 
+// Pin the recorded transfer, not the RPC providers or the advancing finalized tip.
+// Keep these values local so a downloaded copy still runs without the fixture file.
+const TRANSFER = {
+  blockNumber: "76304540",
+  blockHash: "0x908a847a45bc1a8e3ac3c39ab28f9d434fbda37c3a4a04fc4d9874047adf9c9b",
+  blockTimestamp: "1798182776",
+  token: "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+};
+
+function hasProviderPair(providers) {
+  if (!Array.isArray(providers)) return false;
+  const hosts = new Set();
+  for (const value of providers) {
+    if (typeof value !== "string" || !URL.canParse(value)) return false;
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password) return false;
+    hosts.add(url.hostname.replace(/\.$/, ""));
+  }
+  return hosts.size >= 2;
+}
+
+function matchesControl(result, expectedVerdict) {
+  if (result.verdict !== expectedVerdict || result.network !== SEPOLIA_SAMPLE.network
+      || result.transaction !== SEPOLIA_SAMPLE.transaction
+      // Neither request includes a paymentResponse. Only contradictory verdicts carry observations.
+      || result.facilitatorClaimedSuccess !== null || result.facilitatorClaimContradicted !== false
+      || result.observations !== undefined) return false;
+  if (expectedVerdict === "rejected") {
+    // v1 gives the mismatch in reason only. A different rejection is inconclusive.
+    return result.reason === "Transferred 1000 units, less than the expected 1001."
+      && result.boundBy === undefined && result.evidence === undefined;
+  }
+  const e = result.evidence;
+  return result.boundBy === "authorization" && e?.transaction === SEPOLIA_SAMPLE.transaction
+    && e.from === SEPOLIA_SAMPLE.payer && e.to === SEPOLIA_SAMPLE.payTo.toLowerCase()
+    && e.amount === SEPOLIA_SAMPLE.amount && e.token === TRANSFER.token
+    && e.blockHash === TRANSFER.blockHash && e.blockNumber === TRANSFER.blockNumber
+    && e.blockTimestamp === TRANSFER.blockTimestamp && ["0x25", "37", 37].includes(e.logIndex)
+    && typeof e.finalizedHeight === "string" && /^[1-9][0-9]{0,19}$/.test(e.finalizedHeight)
+    && BigInt(e.finalizedHeight) >= BigInt(TRANSFER.blockNumber) && hasProviderPair(e.providers);
+}
+
 export async function runReplay({ fetcher = globalThis.fetch, write = console.log } = {}) {
   let allMatched = true;
   for (const [name, amount, expectedVerdict] of [
@@ -89,9 +131,7 @@ export async function runReplay({ fetcher = globalThis.fetch, write = console.lo
   ]) {
     const request = { ...SEPOLIA_SAMPLE, amount };
     const observation = await verifyViaFreeApi(request, { fetcher });
-    const matched = observation.status === "checked"
-      && observation.result.verdict === expectedVerdict
-      && (expectedVerdict !== "settled" || observation.result.boundBy === "authorization");
+    const matched = observation.status === "checked" && matchesControl(observation.result, expectedVerdict);
     write(JSON.stringify({ case: name, request, expectedVerdict, matched, ...observation }));
     allMatched &&= matched;
     // Stop on HTTP/transport/schema failure. Do not compound a rate limit or outage.

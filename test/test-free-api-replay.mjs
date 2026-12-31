@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { FREE_ENDPOINT, SEPOLIA_SAMPLE, verifyViaFreeApi, runReplay } from "../examples/free-api-replay.mjs";
+import { verifyX402Http } from "../src/x402-http.mjs";
 
 const CANONICAL_FREE_ENDPOINT = "https://api.usebiu.com/v1/x402/verify";
 
@@ -21,8 +22,24 @@ const response = (data, status = 200, headers = {}) => new Response(JSON.stringi
   status, headers: { "content-type": "application/json", ...headers },
 });
 
+// Exercise the real HTTP adapter and verifier against both recorded provider views.
+const fixture = JSON.parse(await readFile(new URL("../fixtures/conformance-v0.1.0.json", import.meta.url)));
+const snapshot = fixture.rpcSnapshot;
+async function recordedRpc(url, options) {
+  assert(snapshot.providers.includes(url));
+  const { id, method, params } = JSON.parse(options.body);
+  const key = method === "eth_getBlockByNumber"
+    ? method + (params[0] === "finalized" ? "_finalized" : "_tx") : method;
+  assert(Object.hasOwn(snapshot, key));
+  return Response.json({ jsonrpc: "2.0", id, result: snapshot[key] });
+}
+const recorded = {};
+for (const amount of ["1000", "1001"]) {
+  recorded[amount] = await verifyX402Http({ ...SEPOLIA_SAMPLE, amount }, recordedRpc,
+    { providers: snapshot.providers, log: () => {} });
+}
+
 test("sample matches the existing public authorization fixture; flat HTTP input", async () => {
-  const fixture = JSON.parse(await readFile(new URL("../fixtures/conformance-v0.1.0.json", import.meta.url)));
   const { transaction, expected } = fixture.fixtures[0].input;
   assert.deepEqual(SEPOLIA_SAMPLE, { transaction, ...expected });
   const observation = await verifyViaFreeApi(SEPOLIA_SAMPLE, { fetcher: async (url, options) => {
@@ -50,7 +67,7 @@ test("replay is exactly two serial requests with only amount +1 and writes origi
     requests.push(request);
     await Promise.resolve();
     active = false;
-    return response(envelope(request.amount === "1000" ? "settled" : "rejected"));
+    return response(recorded[request.amount]);
   }, write: line => outputs.push(JSON.parse(line)) });
   assert.equal(matched, true);
   assert.deepEqual(requests, [SEPOLIA_SAMPLE, { ...SEPOLIA_SAMPLE, amount: "1001" }]);
@@ -58,7 +75,98 @@ test("replay is exactly two serial requests with only amount +1 and writes origi
     ["exact-amount", true, "settled"], ["amount-plus-one", true, "rejected"],
   ]);
   assert(outputs.every(o => o.endpoint === CANONICAL_FREE_ENDPOINT));
+  assert.deepEqual(outputs.map(o => o.result), [recorded["1000"], recorded["1001"]]);
   assert.equal(outputs[1].result.boundBy, undefined);
+});
+
+async function replayWithChange(amount, change) {
+  const results = structuredClone(recorded);
+  change(results[amount]);
+  const outputs = [];
+  const matched = await runReplay({
+    fetcher: async (_, options) => response(results[JSON.parse(options.body).amount]),
+    write: line => outputs.push(JSON.parse(line)),
+  });
+  assert.deepEqual(outputs.map(o => o.status), ["checked", "checked"]);
+  return { matched, cases: outputs.map(o => o.matched) };
+}
+
+test("equivalent representations of transfer log 37 match the same historical event", async () => {
+  for (const logIndex of [37, "0x25", "37"]) {
+    const replay = await replayWithChange("1000", r => {
+      r.evidence.logIndex = logIndex;
+      // The quorum and current finality height can change between checks.
+      r.evidence.providers = ["https://a.example", "https://b.example"];
+      r.evidence.finalizedHeight = r.evidence.blockNumber;
+    });
+    assert.deepEqual(replay, { matched: true, cases: [true, true] });
+  }
+});
+
+const differentHash = "0x" + "0".repeat(64);
+const wrongReference = {
+  network: "eip155:8453",
+  transaction: differentHash,
+};
+const wrongEvidence = {
+  transaction: differentHash, token: SEPOLIA_SAMPLE.payTo, from: SEPOLIA_SAMPLE.payTo,
+  to: SEPOLIA_SAMPLE.payer, amount: "1001", blockNumber: "76304541", blockHash: differentHash,
+  blockTimestamp: "1798182777", logIndex: "0x24", finalizedHeight: "76304539",
+  providers: ["https://rpc.example/a", "https://rpc.example/b"],
+};
+for (const [field, value] of Object.entries(wrongEvidence)) {
+  test(`exact amount requires the fixture's settlement evidence for ${field}`, async () => {
+    for (const replacement of [undefined, null, value]) {
+      const replay = await replayWithChange("1000", r => { r.evidence[field] = replacement; });
+      assert.deepEqual(replay, { matched: false, cases: [false, true] });
+    }
+  });
+}
+
+test("a settlement verdict alone or an incomplete HTTPS quorum cannot match", async () => {
+  for (const providers of [[], ["https://a.example"], ["https://a.example", "http://b.example"],
+    ["https://a.example", "invalid"], ["https://a.example", "https://A.EXAMPLE."],
+    ["https://a.example", "https://user@b.example"]]) {
+    const replay = await replayWithChange("1000", r => { r.evidence.providers = providers; });
+    assert.deepEqual(replay, { matched: false, cases: [false, true] });
+  }
+  const replay = await replayWithChange("1000", r => { delete r.evidence; });
+  assert.deepEqual(replay, { matched: false, cases: [false, true] });
+});
+
+for (const amount of ["1000", "1001"]) {
+  test(`the ${amount} control requires the same network and transaction`, async () => {
+    for (const [field, value] of Object.entries(wrongReference)) {
+      const replay = await replayWithChange(amount, r => { r[field] = value; });
+      assert.deepEqual(replay, { matched: false, cases: [amount !== "1000", amount !== "1001"] });
+    }
+  });
+}
+
+test("neither replay control sent a facilitator claim or yielded a provider disagreement", async () => {
+  for (const amount of ["1000", "1001"]) {
+    for (const patch of [
+      { facilitatorClaimedSuccess: true }, { facilitatorClaimedSuccess: false },
+      { facilitatorClaimedSuccess: undefined }, { facilitatorClaimContradicted: true },
+      { facilitatorClaimContradicted: undefined },
+      { observations: [{ provider: "https://rpc.example", verdict: "pending" }] },
+    ]) {
+      const replay = await replayWithChange(amount, r => Object.assign(r, patch));
+      assert.deepEqual(replay, { matched: false, cases: [amount !== "1000", amount !== "1001"] });
+    }
+  }
+});
+
+test("the negative control requires the specific amount mismatch and no settlement claim", async () => {
+  for (const patch of [
+    { reason: undefined }, { reason: "Transaction reverted." },
+    { reason: "Transferred 999 units, less than the expected 1001." },
+    { reason: "Transferred 1000 units, less than the expected 1002." },
+    { boundBy: "authorization" }, { evidence: recorded["1000"].evidence },
+  ]) {
+    const replay = await replayWithChange("1001", r => Object.assign(r, patch));
+    assert.deepEqual(replay, { matched: false, cases: [true, false] });
+  }
 });
 
 for (const verdict of ["pending", "unavailable", "contradictory"]) {
@@ -114,11 +222,8 @@ test("invalid envelope, unsafe flags, unknown verdict and missing binding fail c
 });
 
 test("amount-only is valid API output but not the authorization fixture's expected result", async () => {
-  const outputs = [];
-  assert.equal(await runReplay({ fetcher: async () => response(envelope("settled", { boundBy: "amount-only" })),
-    write: line => outputs.push(JSON.parse(line)) }), false);
-  assert.equal(outputs[0].status, "checked");
-  assert.equal(outputs[0].matched, false);
+  const replay = await replayWithChange("1000", r => { r.boundBy = "amount-only"; });
+  assert.deepEqual(replay, { matched: false, cases: [false, true] });
 });
 
 test("a slow request is aborted by the actual timeout signal", async () => {
