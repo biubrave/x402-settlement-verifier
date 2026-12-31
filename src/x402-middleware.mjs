@@ -161,7 +161,7 @@ export function createHostedX402Verifier({
     } catch (error) {
       return { verdict: "unavailable", reason: `Hosted verifier unreachable: ${error?.message || error}` };
     }
-    if (!res || !res.ok) {
+    if (!res || !res.ok || res.status !== 200) {
       return { verdict: "unavailable", reason: `Hosted verifier HTTP ${res?.status ?? "error"}; check not completed.` };
     }
     let data;

@@ -556,6 +556,19 @@ test("Fetch middleware: rejected -> 402, unavailable -> 503 (handler never runs)
 
 /* ---------- hosted verifier adapter ---------- */
 
+test("hosted verifier: HTTP 202 cannot settle or claim a replay key", async () => {
+  const guard = createX402SellerGuard({
+    mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000",
+    fetcher: async () => Response.json({
+      ok: true, schema: "biu-x402-settlement/v1", ...settledByAmount(),
+    }, { status: 202 }),
+  });
+  const result = await guard({ transaction: TX });
+  assert.equal(result.httpStatus, 503);
+  assert.equal(result.verdict, "unavailable");
+  assert.equal(guard.store.size(), 0);
+});
+
 test("hosted verifier: maps envelope, treats non-200 / bad schema as unavailable (never rejected)", async () => {
   const okFetcher = async () => new Response(JSON.stringify({
     ok: true, schema: "biu-x402-settlement/v1", verdict: "settled", boundBy: "authorization",

@@ -54,7 +54,7 @@ async function postJson(fetchImpl, apiBase, path, payload) {
   } catch {
     throw new CliError(`HTTP ${response.status} from ${url}: malformed JSON response`);
   }
-  if (!response.ok) {
+  if (!response.ok || response.status !== 200) {
     const detail = body && typeof body === "object" ? (body.message || body.code || "") : "";
     throw new CliError(`HTTP ${response.status} from ${url}${detail ? `: ${detail}` : ""}`);
   }

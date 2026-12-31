@@ -404,6 +404,19 @@ test("guardX402Fetch passes a safe 402 through after audit allow", async () => {
   assert.equal(auditedBody.amount, "1000");
 });
 
+test("guardX402Fetch treats an HTTP 202 audit as unavailable by default", async () => {
+  let approved = 0;
+  const stub = async input => String(input).includes("audit")
+    ? jsonResponse(202, { ok: true, safe: true }) : headerChallenge(baseChallenge());
+  const policy = { ...POLICY, prepayAuditUrl: "https://audit.example.com/v1",
+    onApprovedChallenge: () => { approved++; } };
+  await assert.rejects(() => guardX402Fetch(stub, policy)("https://example.com/pay"),
+    err => err instanceof X402GuardError && err.code === "PREPAY_AUDIT_UNAVAILABLE");
+  assert.equal(approved, 0);
+  const tolerant = guardX402Fetch(stub, { ...policy, prepayAuditFailClosed: false });
+  assert.equal((await tolerant("https://example.com/pay")).status, 402);
+});
+
 test("guardX402Fetch audit can block a remotely-tagged payTo", async () => {
   const stub = async (input, init) => {
     if (String(input).includes("audit")) return jsonResponse(200, { ok: false, safe: false, reason: "OFAC watchlist" });
