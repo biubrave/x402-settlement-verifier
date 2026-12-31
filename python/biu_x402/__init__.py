@@ -50,6 +50,7 @@ from .middleware import (
     MemoryReplayStore,
     X402SellerGuard,
     build_replay_key,
+    normalize_stored_replay_key,
     decode_payment_response_proof,
     get_proof_from_headers,
 )
@@ -87,6 +88,7 @@ __all__ = [
     "X402SellerGuard",
     "ASGIReplayGuardMiddleware",
     "build_replay_key",
+    "normalize_stored_replay_key",
     "decode_payment_response_proof",
     "get_proof_from_headers",
     "create_agent_tools",

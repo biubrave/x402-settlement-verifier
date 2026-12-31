@@ -30,6 +30,7 @@ from biu_x402 import (  # noqa: E402
     biu_prepay_check,
     biu_verify_payment,
     build_replay_key,
+    normalize_stored_replay_key,
     create_agent_tools,
     decode_payment_response_proof,
     inspect_x402_challenge,
@@ -589,6 +590,21 @@ class TestReplayStore(unittest.TestCase):
         self.assertFalse(s.has("k1"))
         self.assertTrue(s.claim("k1")["claimed"])
 
+    def test_normalize_stored_replay_key(self):
+        prefix = "tx:solana:DevNet:AbCd:"
+        auth = "authorization:eip155:8453:abc:0x25"
+        self.assertEqual(normalize_stored_replay_key(auth), auth)
+        for bad in ["custom", "tx::abc:1", "tx:base::1", "tx:base:abc:0x", "tx:base:abc:-1"]:
+            self.assertIsNone(normalize_stored_replay_key(bad))
+        self.assertEqual(normalize_stored_replay_key(prefix + "0X0025"), prefix + "37")
+        store = MemoryReplayStore()
+        self.assertTrue(store.claim(prefix + "0X0025", {"order": 1})["claimed"])
+        self.assertEqual(store.claim(prefix + "37"), {"claimed": False, "existing": {"order": 1}})
+        self.assertTrue(store.has(prefix + "0037"))
+        self.assertEqual(len(store), 1)
+        store.release(prefix + "0x25")
+        self.assertFalse(store.has(prefix + "37"))
+
     def test_ttl_expiry(self):
         s = MemoryReplayStore(ttl_seconds=1)
         self.assertTrue(s.claim("k")["claimed"])
@@ -705,6 +721,59 @@ class TestSellerGuard(unittest.TestCase):
                              authorizationNonce="0xAB", payer="0xCC"),
             "authorization:eip155:8453:0xcc:0xab")
         self.assertIsNone(build_replay_key(network="eip155:8453", boundBy="tx"))
+
+    def test_canonical_log_index(self):
+        def key(index):
+            return build_replay_key(network="base", transaction="0xAA", logIndex=index)
+        for index in [37, "37", "0037", "0x25", "0X00025"]:
+            self.assertEqual(key(index), "tx:eip155:8453:0xaa:37")
+        self.assertEqual(key("0x0"), key(0))
+        self.assertNotEqual(key(37), key(38))
+        self.assertEqual(key("0x1FFFFFFFFFFFFF"), "tx:eip155:8453:0xaa:9007199254740991")
+
+    def test_invalid_log_index_never_claims(self):
+        for index in [None, "", " 1", "1\n", "-1", "+1", "0x", "0xg", "1.5", "1e2",
+                      "0" * 81, "９", True, {}, [1], -1, 1.5, float("nan"), float("inf"),
+                      2**53, "9007199254740992", "0x20000000000000"]:
+            self.assertIsNone(build_replay_key(network="base", transaction="0xAA", logIndex=index))
+            verify = self._settled_verifier(evidence={"transaction": "0xAA", "logIndex": index})
+            guard = X402SellerGuard("base", PAY_TO, "1000", verify=verify)
+            result = guard({})
+            self.assertEqual(result["http_status"], 503)
+            self.assertEqual(result["verdict"], "unavailable")
+            self.assertEqual(len(guard.store), 0)
+
+    def test_shared_store_mixed_log_index_race(self):
+        store = MemoryReplayStore()
+        indices = [37, "0x25", "37", "0X0025"]
+        barrier = threading.Barrier(len(indices))
+        results = []
+
+        def worker(i, index):
+            verify = self._settled_verifier(evidence={"transaction": "0xAA", "logIndex": index})
+            guard = X402SellerGuard("base" if i % 2 else "eip155:8453", PAY_TO, "1000",
+                                    replay_store=store, verify=verify)
+            barrier.wait(timeout=5)
+            results.append(guard({}))
+
+        threads = [threading.Thread(target=worker, args=item) for item in enumerate(indices)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(r["http_status"] for r in results), [200, 409, 409, 409])
+        self.assertEqual({r["key"] for r in results}, {"tx:eip155:8453:0xaa:37"})
+        self.assertEqual(len(store), 1)
+
+    def test_external_legacy_hex_key_blocks_decimal_without_a_second_write(self):
+        store = mock.Mock()
+        store.has.side_effect = lambda key: key == "tx:eip155:8453:0xaa:0x25"
+        verify = self._settled_verifier(evidence={"transaction": "0xAA", "logIndex": 37})
+        guard = X402SellerGuard("base", PAY_TO, "1000", replay_store=store, verify=verify)
+        self.assertEqual(guard({})["http_status"], 409)
+        store.has.side_effect = RuntimeError("lookup failure")
+        self.assertEqual(guard({})["http_status"], 503)
+        store.claim.assert_not_called()
 
     def test_replay_key_canonicalizes_network_aliases(self):
         # base alias == canonical Base CAIP-2 id, in both key modes (Hark P3).

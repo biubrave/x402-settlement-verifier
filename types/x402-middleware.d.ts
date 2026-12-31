@@ -107,8 +107,13 @@ export interface ReplayKeyInput {
   authorizationNonce?: string | null;
   payer?: string | null;
   transaction?: string | null;
+  /** Nonnegative safe integer or decimal/0x text (up to 80 characters). */
   logIndex?: string | number | null;
 }
+
+/** Normalize the index of an existing tx key to decimal for migration.
+ * Authorization keys pass through. Unknown keys need manual review. */
+export declare function normalizeStoredReplayKey(key: string): string | null;
 
 /** Build the canonical replay key for a settled proof (`authorization:…` or `tx:…`),
  * or `null` when the settled result lacks the fields needed for a stable key. */

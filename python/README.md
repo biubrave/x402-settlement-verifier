@@ -124,6 +124,16 @@ result = guard.guard({"transaction": "0x…"})
 
 A canonical replay key is claimed atomically right after a `settled` verdict, so a duplicate or concurrent submission gets `verdict == "replayed"` (HTTP 409). `pending` / `unavailable` / `contradictory` / `rejected` never consume a key.
 
+### Upgrading a replay store
+
+Transaction keys now end in a decimal log index. `"0x25"`, `"37"` and `37` identify the same event. Distinct indices identify separate events, without proving order binding or delivery. Use nonnegative safe integers through `9007199254740991` or decimal / `0x` strings up to 80 characters. Missing or invalid indices yield HTTP 503 on the transaction path. Authorization keys are unchanged.
+
+The in-memory store normalizes equivalent keys on claim, lookup and release. It loses claims on restart. For a shared or persistent store, the guard checks old lowercase unpadded hex keys via synchronous `has` and makes one atomic decimal `claim`. This assumes legacy writers have stopped.
+
+1. Pause claims across all writers and snapshot the live records. Run `normalize_stored_replay_key(key)` from `biu_x402` over a copy. Review unmapped keys and collisions before resuming, including any custom encodings.
+2. Preserve each active claim, its metadata and the latest expiry for equivalent keys. Keep non-expiring claims indefinitely. Verify all active records map to blocked events, including padded and mixed-case indices.
+3. Switch all writers together using a unique constraint or atomic insert. Keep the old data for audit. Before rollback, reconcile claims made since cutover. Restoring an older snapshot alone could allow a second delivery.
+
 ## ASGI middleware (FastAPI / Starlette, no framework import)
 
 ```python

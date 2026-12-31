@@ -7,6 +7,7 @@ import {
   createFetchX402Guard,
   createHostedX402Verifier,
   buildReplayKey,
+  normalizeStoredReplayKey,
   decodePaymentResponseProof,
   getProofFromRequest,
 } from "../src/x402-middleware.mjs";
@@ -68,7 +69,7 @@ test("buildReplayKey: authorization branch lower-cases EVM fields", () => {
 
 test("buildReplayKey: tx branch uses transaction + logIndex", () => {
   const key = buildReplayKey({ network: NETWORK, boundBy: "amount-only", transaction: TX, logIndex: "0x2" });
-  assert.equal(key, `tx:${NETWORK}:${TX}:0x2`);
+  assert.equal(key, `tx:${NETWORK}:${TX}:2`);
 });
 
 test("buildReplayKey: Solana preserves case", () => {
@@ -84,7 +85,7 @@ test("buildReplayKey: base alias and canonical Base id give the same key (tx + a
   const txBase = buildReplayKey({ network: "base", boundBy: "amount-only", transaction: TX, logIndex: "0x2" });
   const txCanonical = buildReplayKey({ network: NETWORK, boundBy: "amount-only", transaction: TX, logIndex: "0x2" });
   assert.equal(txBase, txCanonical);
-  assert.equal(txBase, `tx:${NETWORK}:${TX}:0x2`);
+  assert.equal(txBase, `tx:${NETWORK}:${TX}:2`);
 
   const authBase = buildReplayKey({ network: "base", boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER });
   const authCanonical = buildReplayKey({ network: NETWORK, boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER });
@@ -142,6 +143,49 @@ test("buildReplayKey: logIndex 0 and numeric 0 are valid keys (not dropped as fa
   assert.equal(k0, `tx:${NETWORK}:${TX}:0`);
   const ks = buildReplayKey({ network: NETWORK, boundBy: "tx", transaction: TX, logIndex: "0" });
   assert.equal(ks, `tx:${NETWORK}:${TX}:0`);
+});
+
+test("tx keys: decimal, hex and zero-padded indices agree without rounding", () => {
+  const key = logIndex => buildReplayKey({ network: "base", transaction: TX, logIndex });
+  for (const index of [37, "37", "0037", "0x25", "0X00025"]) {
+    assert.equal(key(index), `tx:${NETWORK}:${TX}:37`);
+  }
+  assert.equal(key("0x0"), key(0));
+  assert.notEqual(key(37), key(38));
+  assert.equal(key("0x1FFFFFFFFFFFFF"), `tx:${NETWORK}:${TX}:9007199254740991`);
+});
+
+test("invalid tx indices fail closed and never consume a key", async () => {
+  for (const logIndex of [null, undefined, "", " 1", "1\n", "-1", "+1", "0x", "0xg", "1.5", "1e2",
+    "0".repeat(81), "９", true, {}, [1], -1, 1.5, NaN, Infinity, 2 ** 53, "9007199254740992", "0x20000000000000"]) {
+    assert.equal(buildReplayKey({ network: NETWORK, transaction: TX, logIndex }), null);
+    const guard = createX402SellerGuard({ network: NETWORK, payTo: PAY_TO, amount: "1000",
+      verify: async () => settledByAmount({ evidence: { logIndex } }) });
+    const result = await guard({});
+    assert.equal(result.httpStatus, 503);
+    assert.equal(result.verdict, "unavailable");
+    assert.equal(guard.store.size(), 0);
+  }
+});
+
+test("stored tx migration preserves the prefix, authorization and one claim per event", () => {
+  const prefix = "tx:solana:DevNet:AbCd:";
+  const auth = "authorization:eip155:8453:abc:0x25";
+  assert.equal(normalizeStoredReplayKey(auth), auth);
+  for (const bad of ["custom", "tx::abc:1", "tx:base::1", "tx:base:abc:0x", "tx:base:abc:-1"]) {
+    assert.equal(normalizeStoredReplayKey(bad), null);
+  }
+  let now = 0;
+  const store = createMemoryReplayStore({ ttlMs: 10, clock: () => now });
+  assert.equal(normalizeStoredReplayKey(prefix + "0X0025"), prefix + "37");
+  assert.equal(store.claim(prefix + "0X0025", { order: 1 }).claimed, true);
+  assert.deepEqual(store.claim(prefix + "37"), { claimed: false, existing: { order: 1 } });
+  assert.equal(store.has(prefix + "0037"), true);
+  assert.equal(store.size(), 1);
+  now = 10;
+  assert.equal(store.claim(prefix + "37").claimed, true);
+  store.release(prefix + "0x25");
+  assert.equal(store.has(prefix + "37"), false);
 });
 
 /* ---------- replay store ---------- */
@@ -237,10 +281,39 @@ test("seller guard: settled by amount uses tx:<network>:<tx>:<logIndex> key", as
   });
   const first = await guard({ transaction: TX });
   assert.equal(first.ok, true);
-  assert.equal(first.key, `tx:${NETWORK}:${TX}:0x2`);
+  assert.equal(first.key, `tx:${NETWORK}:${TX}:2`);
   const second = await guard({ transaction: TX });
   assert.equal(second.httpStatus, 409);
   assert.equal(second.verdict, "replayed");
+});
+
+test("seller guard: mixed encodings on a shared store claim one event exactly once", async () => {
+  const replayStore = createMemoryReplayStore();
+  const run = (logIndex, network) => createX402SellerGuard({ replayStore, network, payTo: PAY_TO, amount: "1000",
+    verify: async () => settledByAmount({ evidence: { logIndex } }) })({});
+  const outcomes = await Promise.all([37, "0x25", "37", "0X0025"].map((x, i) => run(x, i % 2 ? "base" : NETWORK)));
+  assert.equal(outcomes.filter(o => o.ok).length, 1);
+  assert.equal(outcomes.filter(o => o.httpStatus === 409).length, 3);
+  assert.ok(outcomes.every(o => o.key === `tx:${NETWORK}:${TX}:37`));
+  assert.equal((await run(38, NETWORK)).ok, true);
+  assert.equal(replayStore.size(), 2);
+});
+
+test("seller guard: an external legacy hex claim blocks decimal without a second write", async () => {
+  let writes = 0;
+  const replayStore = {
+    has: key => key === `tx:${NETWORK}:${TX}:0x25`,
+    claim: () => { writes++; return { claimed: true }; },
+  };
+  const guard = createX402SellerGuard({ replayStore, network: NETWORK, payTo: PAY_TO, amount: "1000",
+    verify: async () => settledByAmount({ evidence: { logIndex: 37 } }) });
+  const result = await guard({});
+  assert.equal(result.httpStatus, 409);
+  assert.equal(guard.has(result.key), true);
+  assert.equal(guard.settled(result.key), true);
+  replayStore.has = () => { throw new Error("lookup failure"); };
+  assert.equal((await guard({})).httpStatus, 503);
+  assert.equal(writes, 0);
 });
 
 test("seller guard: concurrent duplicate submissions release only one resource", async () => {

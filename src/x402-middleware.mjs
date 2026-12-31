@@ -51,6 +51,7 @@ export function createMemoryReplayStore({
     if (typeof key !== "string" || key.length === 0) {
       throw new Error("Replay claim requires a non-empty string key.");
     }
+    key = normalizeStoredReplayKey(key) ?? key;
     const ts = now();
     const existing = map.get(key);
     if (existing && existing.expiresAt > ts) {
@@ -65,11 +66,11 @@ export function createMemoryReplayStore({
   }
 
   function release(key) {
-    map.delete(key);
+    map.delete(normalizeStoredReplayKey(key) ?? key);
   }
 
   function has(key) {
-    const existing = map.get(key);
+    const existing = map.get(normalizeStoredReplayKey(key) ?? key);
     return !!existing && existing.expiresAt > now();
   }
 
@@ -182,6 +183,27 @@ const defaultVerifier = options => (options.mode === "hosted"
 
 /* ---------- canonical replay key ---------- */
 
+// Bound parsing before conversion. Both SDKs use the same exact integer range.
+function replayIndex(value) {
+  if (typeof value === "string" && value.length <= 80 && /^(?:0x[0-9a-f]+|[0-9]+)$/i.test(value)) {
+    value = Number(value);
+  }
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/** Convert a stored tx key for a reviewed migration. Keep authorization keys intact.
+ * Return null for unrecognized keys so the caller can quarantine them for review. */
+export function normalizeStoredReplayKey(key) {
+  if (typeof key !== "string") return null;
+  if (key.startsWith("authorization:")) return key;
+  if (!key.startsWith("tx:")) return null;
+  const end = key.lastIndexOf(":");
+  const start = key.lastIndexOf(":", end - 1);
+  if (start <= 3 || end <= start + 1) return null;
+  const index = replayIndex(key.slice(end + 1));
+  return index === null ? null : key.slice(0, end + 1) + index;
+}
+
 /* Build the canonical replay key for a settled proof:
  *   authorization:<network>:<payer>:<nonce>  when bound by an EIP-3009 authorization nonce,
  *   tx:<network>:<txHash>:<logIndex>         otherwise (transaction + log index).
@@ -203,8 +225,9 @@ export function buildReplayKey({ network, boundBy, authorizationNonce, payer, tr
     if (!network) return null;
     return `authorization:${keyNetwork}:${payer ? norm(payer) : ""}:${norm(authorizationNonce)}`;
   }
-  if (network && transaction && logIndex !== undefined && logIndex !== null) {
-    return `tx:${keyNetwork}:${norm(transaction)}:${String(logIndex)}`;
+  const index = replayIndex(logIndex);
+  if (network && transaction && index !== null) {
+    return `tx:${keyNetwork}:${norm(transaction)}:${index}`;
   }
   return null;
 }
@@ -251,6 +274,16 @@ export function createX402SellerGuard(options = {}) {
   }
   const replayStore = o.replayStore || createMemoryReplayStore();
   const verify = typeof o.verify === "function" ? o.verify : defaultVerifier(o);
+
+  // Only called with keys built by this SDK or normalized from stored rows.
+  function hasLegacyClaim(key) {
+    if (!key.startsWith("tx:")) return false;
+    const end = key.lastIndexOf(":") + 1;
+    const hexKey = key.slice(0, end) + "0x" + Number(key.slice(end)).toString(16);
+    const hit = replayStore.has(hexKey);
+    if (typeof hit !== "boolean") throw new Error("Expected synchronous has()");
+    return hit;
+  }
 
   const guard = async function guard(proofInput) {
     const proof = proofInput && typeof proofInput === "object" ? proofInput : {};
@@ -318,13 +351,20 @@ export function createX402SellerGuard(options = {}) {
       };
     }
 
-    // Atomic claim: synchronous, immediately after the settled verdict (no await in between).
-    const claim = replayStore.claim(key, {
-      settledAt: new Date().toISOString(),
-      transaction,
-      network: expected.network,
-    });
-    if (!claim.claimed) {
+    // Old SDKs emitted lowercase RPC hex. Read that retired namespace only.
+    // All live writers must use one atomic decimal claim, never two writes.
+    let claimed;
+    try {
+      claimed = !hasLegacyClaim(key) && replayStore.claim(key, {
+        settledAt: new Date().toISOString(),
+        transaction,
+        network: expected.network,
+      }).claimed;
+      if (typeof claimed !== "boolean") throw new Error("Expected synchronous claim()");
+    } catch {
+      return { ok: false, httpStatus: 503, verdict: "unavailable", evidence, reason: "Replay store unavailable." };
+    }
+    if (!claimed) {
       return {
         ok: false,
         httpStatus: 409,
@@ -342,8 +382,11 @@ export function createX402SellerGuard(options = {}) {
   // Expose the store handles for handlers that need to release a claim (e.g. a
   // release-on-non-delivery after the guard settled) or introspect (has).
   guard.release = key => replayStore.release(key);
-  guard.has = key => replayStore.has(key);
-  guard.settled = key => replayStore.has(key);
+  guard.has = key => {
+    const normalized = normalizeStoredReplayKey(key);
+    return replayStore.has(normalized ?? key) || (normalized !== null && hasLegacyClaim(normalized));
+  };
+  guard.settled = guard.has;
   guard.store = replayStore;
   return guard;
 }
