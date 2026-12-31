@@ -278,9 +278,24 @@ class X402SellerGuard:
         if input_payload.get("paymentResponse"):
             body["paymentResponse"] = input_payload["paymentResponse"]
         try:
-            return biu_verify_payment(body)
+            data = biu_verify_payment(body)
         except Exception as e:  # noqa: BLE001 - fail closed to unavailable
             return {"verdict": "unavailable", "reason": f"Verification failed: {e}"}
+        if (not isinstance(data, dict) or data.get("ok") is not True or
+                data.get("schema") != "biu-x402-settlement/v1" or
+                data.get("readOnly") is not True or data.get("stored") is not False or
+                data.get("fundsMoved") is not False):
+            return {"verdict": "unavailable", "reason": "Hosted verifier returned an unexpected envelope."}
+        if data.get("verdict") == "settled":
+            # Never change replay namespaces or substitute a proof for hosted evidence.
+            binding = "authorization" if body.get("authorizationNonce") else "amount-only"
+            evidence = data.get("evidence")
+            if (data.get("boundBy") != binding or not isinstance(evidence, dict) or
+                    not isinstance(evidence.get("transaction"), str) or not evidence["transaction"] or
+                    (binding == "authorization" and
+                     (not isinstance(evidence.get("from"), str) or not evidence["from"]))):
+                return {"verdict": "unavailable", "reason": "Missing or inconsistent hosted settlement evidence."}
+        return data
 
     def guard(self, proof: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
         proof = dict(proof or {})

@@ -556,12 +556,45 @@ test("Fetch middleware: rejected -> 402, unavailable -> 503 (handler never runs)
 
 /* ---------- hosted verifier adapter ---------- */
 
+const hostedSettlement = {
+  ok: true, schema: "biu-x402-settlement/v1", readOnly: true, stored: false, fundsMoved: false,
+  ...settledByAmount(),
+};
+
+test("hosted seller guard: require a read-only settlement with the requested binding before claim", async () => {
+  for (const authorizationNonce of [undefined, NONCE]) {
+    const boundBy = authorizationNonce ? "authorization" : "amount-only";
+    const valid = { ...hostedSettlement, boundBy };
+    let reply;
+    const guard = createX402SellerGuard({
+      mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000", authorizationNonce,
+      fetcher: async () => Response.json(reply),
+    });
+    const invalid = [
+      { ok: false }, { schema: "other" }, { readOnly: false }, { stored: true }, { fundsMoved: true },
+      { boundBy: undefined }, { boundBy: authorizationNonce ? "amount-only" : "authorization" },
+      { evidence: null }, { evidence: { logIndex: "0x2" } },
+    ];
+    if (authorizationNonce) invalid.push({ evidence: { transaction: TX } });
+    for (const override of invalid) {
+      reply = { ...valid, ...override };
+      const result = await guard({ transaction: TX });
+      assert.equal(result.httpStatus, 503);
+      assert.equal(result.verdict, "unavailable");
+      assert.equal(guard.store.size(), 0);
+    }
+    reply = { ...valid, verdict: "pending", evidence: null, boundBy: undefined };
+    assert.equal((await guard({ transaction: TX })).verdict, "pending");
+    reply = valid;
+    assert.equal((await guard({ transaction: TX })).httpStatus, 200);
+    assert.equal((await guard({ transaction: TX })).httpStatus, 409);
+  }
+});
+
 test("hosted verifier: HTTP 202 cannot settle or claim a replay key", async () => {
   const guard = createX402SellerGuard({
     mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000",
-    fetcher: async () => Response.json({
-      ok: true, schema: "biu-x402-settlement/v1", ...settledByAmount(),
-    }, { status: 202 }),
+    fetcher: async () => Response.json(hostedSettlement, { status: 202 }),
   });
   const result = await guard({ transaction: TX });
   assert.equal(result.httpStatus, 503);
@@ -571,7 +604,7 @@ test("hosted verifier: HTTP 202 cannot settle or claim a replay key", async () =
 
 test("hosted verifier: maps envelope, treats non-200 / bad schema as unavailable (never rejected)", async () => {
   const okFetcher = async () => new Response(JSON.stringify({
-    ok: true, schema: "biu-x402-settlement/v1", verdict: "settled", boundBy: "authorization",
+    ...hostedSettlement, boundBy: "authorization",
     evidence: { transaction: TX, from: PAYER, to: PAY_TO, amount: "1000", logIndex: "0x1" },
   }), { status: 200, headers: { "content-type": "application/json" } });
   const verifyOk = createHostedX402Verifier({ fetcher: okFetcher });

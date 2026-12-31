@@ -131,7 +131,7 @@ export function createLocalX402Verifier(options = {}) {
   };
 }
 
-/* Hosted read-only endpoint verifier. POSTs the flat request body, maps the envlope
+/* Hosted read-only endpoint verifier. POSTs the flat request body, maps the envelope
  * defensively: non-200, invalid JSON or schema mismatch is `unavailable`, never rejected. */
 export function createHostedX402Verifier({
   url = HOSTED_VERIFY_URL,
@@ -170,8 +170,18 @@ export function createHostedX402Verifier({
     } catch {
       return { verdict: "unavailable", reason: "Hosted verifier returned invalid JSON." };
     }
-    if (!data || data.ok !== true || data.schema !== "biu-x402-settlement/v1" || !VERDICTS.has(data.verdict)) {
+    if (data?.ok !== true || data.schema !== "biu-x402-settlement/v1" || !VERDICTS.has(data.verdict)
+        || data.readOnly !== true || data.stored !== false || data.fundsMoved !== false) {
       return { verdict: "unavailable", reason: "Hosted verifier returned an unexpected envelope." };
+    }
+    if (data.verdict === "settled") {
+      // Never change replay namespaces or fill in missing hosted evidence from the proof.
+      const binding = body.authorizationNonce ? "authorization" : "amount-only";
+      const evidence = data.evidence;
+      if (data.boundBy !== binding || typeof evidence?.transaction !== "string" || !evidence.transaction
+          || (body.authorizationNonce && (typeof evidence.from !== "string" || !evidence.from))) {
+        return { verdict: "unavailable", reason: "Missing or inconsistent hosted settlement evidence." };
+      }
     }
     return data;
   };

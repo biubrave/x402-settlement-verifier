@@ -647,6 +647,37 @@ class TestSellerGuard(unittest.TestCase):
             return base
         return verify
 
+    @mock.patch("biu_x402.middleware.biu_verify_payment")
+    def test_hosted_claim_requires_read_only_settlement_and_requested_binding(self, verify):
+        tx = "0x" + "11" * 32
+        for nonce in (None, "0x" + "ab" * 32):
+            guard = X402SellerGuard("eip155:8453", PAY_TO, "1000", authorizationNonce=nonce)
+            valid = {
+                "ok": True, "schema": "biu-x402-settlement/v1", "readOnly": True,
+                "stored": False, "fundsMoved": False, "verdict": "settled",
+                "boundBy": "authorization" if nonce else "amount-only",
+                "evidence": {"transaction": tx, "from": PAY_TO, "logIndex": "0x2"},
+            }
+            invalid = [
+                {"ok": False}, {"schema": "other"}, {"readOnly": False},
+                {"stored": True}, {"fundsMoved": True}, {"boundBy": None},
+                {"boundBy": "amount-only" if nonce else "authorization"},
+                {"evidence": None}, {"evidence": {"logIndex": "0x2"}},
+            ]
+            if nonce:
+                invalid.append({"evidence": {"transaction": tx}})
+            for override in invalid:
+                verify.return_value = {**valid, **override}
+                result = guard({"transaction": tx})
+                self.assertEqual(result["http_status"], 503)
+                self.assertEqual(result["verdict"], "unavailable")
+                self.assertEqual(len(guard.store), 0)
+            verify.return_value = {**valid, "verdict": "pending", "evidence": None, "boundBy": None}
+            self.assertEqual(guard({"transaction": tx})["verdict"], "pending")
+            verify.return_value = valid
+            self.assertEqual(guard({"transaction": tx})["http_status"], 200)
+            self.assertEqual(guard({"transaction": tx})["http_status"], 409)
+
     def test_settled_then_replayed(self):
         g = X402SellerGuard("eip155:8453", PAY_TO, "1000",
                             verify=self._settled_verifier())
