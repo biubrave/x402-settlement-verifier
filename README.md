@@ -101,7 +101,7 @@ const guard = createX402SellerGuard({
 });
 
 const result = await guard({ transaction: "0x…" });
-if (result.ok) { /* settled + claimed once: release the resource */ }
+if (result.ok) { /* settled + claimed once. Check order association and fulfillment separately. */ }
 else if (result.verdict === "replayed") { /* HTTP 409: already settled, ignore */ }
 else if (result.verdict === "rejected") { /* HTTP 402: not a valid payment */ }
 else { /* pending / unavailable / contradictory: HTTP 503, never release */ }
@@ -132,7 +132,7 @@ app.post("/settle", createExpressX402Guard({
   amount: "1000",
   // mode: "hosted"           // optional hosted verifier
 }), (req, res) => {
-  // req.x402Evidence.verdict === "settled" -> release the resource
+  // Keep the transfer observation separate from order association and fulfillment.
   res.json({ ok: true, tx: req.x402Evidence.evidence.transaction });
 });
 // The guard writes 402 / 409 / 503 JSON itself on non-settled proofs.
@@ -190,13 +190,13 @@ Staging, read-only, no SLA, not audited. Not a production or mainnet payment com
 
 ### PayStage receipt evidence (BIU-maintained reference example)
 
-**Maintainer and source:** BIU maintains and versions this reference in [`biubrave/x402-settlement-verifier`](https://github.com/biubrave/x402-settlement-verifier). [Report adapter issues to BIU](https://github.com/biubrave/x402-settlement-verifier/issues). Pin a Git commit when adopting the example. It is independent of PayStage's signed-receipt package, not a requirement or an official PayStage integration.
+BIU maintains this optional adapter independently of PayStage. The npm package `x402-settlement-verifier@0.5.3` exports `checkPayStageEvidence` and TypeScript declarations at `x402-settlement-verifier/paystage`. See the [integration guide](docs/paystage-readonly-integration.md) for an offline example and the inputs for a live check. [Report adapter issues to BIU](https://github.com/biubrave/x402-settlement-verifier/issues).
 
 **Call BIU directly (optional):** Use the [free, no-wallet HTTP example](#try-it-read-only-no-payment) at `POST https://api.usebiu.com/v1/x402/verify`, or use `verify_x402_settlement` over Streamable HTTP at `https://api.usebiu.com/mcp`. Both entry points are read-only. Keep the original expected payment terms on your side; invoice, order, and delivery decisions remain with your application.
 
-[This optional adapter](examples/paystage-receipt-evidence.mjs) returns an **unsigned, separate** observation following [PayStage's receipt-evidence specification](https://github.com/base-buzz/paystage/blob/2f0b88bcf6a9525b11af2d1481a3cb4704246f1b/docs/specs/receipt-evidence-v1.md). It does not mutate the signed receipt or invoice, retry payment, or prove order binding or delivery. A missing transaction reference makes no API call; without an observed log index there is no evidence key. The sample is not part of the npm exports.
+[The adapter](examples/paystage-receipt-evidence.mjs) returns a separate, unsigned observation following [PayStage's receipt-evidence specification](https://github.com/base-buzz/paystage/blob/2f0b88bcf6a9525b11af2d1481a3cb4704246f1b/docs/specs/receipt-evidence-v1.md). It leaves the signed receipt and invoice intact. It never retries a payment or proves order binding or delivery. A missing transaction hash returns `pending` without an API call. An evidence key requires an observed transfer log index.
 
-From a repository checkout, run `node --test test/paystage-receipt-evidence.test.mjs` (Node 20+, offline, no wallet). The [PayStage fixture](https://github.com/base-buzz/paystage/blob/0c301fe5872057e8ac2b7cddab4cf119d6f9fab1/packages/receipt-verify/tests/fixtures/live-receipt.json) is reproduced unmodified under its [MIT notice](fixtures/paystage-live-receipt.LICENSE.txt). It and the separate historical Sepolia control do not represent one checkout.
+From a repository checkout, `npm test` includes the offline PayStage checks. To run just those checks with Node.js 20+, use `node --test test/paystage-receipt-evidence.test.mjs`. The [PayStage fixture](https://github.com/base-buzz/paystage/blob/0c301fe5872057e8ac2b7cddab4cf119d6f9fab1/packages/receipt-verify/tests/fixtures/live-receipt.json) is reproduced unmodified under its [MIT notice](fixtures/paystage-live-receipt.LICENSE.txt). It and the historical Base Sepolia control represent separate examples.
 
 ## Share-safe redacted receipt (`./redact`)
 
@@ -272,6 +272,8 @@ A `settled` result carries `boundBy` so the rule that produced the verdict is le
 
 `facilitatorClaimContradicted` is `true` when the payment response said `success: true` but the verdict is `rejected`. Every result carries `readOnly: true` and `stored: false`.
 
+**Why can a settled transfer have `fundsMoved: false`?** The HTTP verifier reports two separate facts. `verdict: "settled"` means it observed a finalized transfer matching the supplied terms. `fundsMoved: false` means the verification call itself moved no funds. Use `verdict`, `boundBy` and `evidence` to assess the transfer. Never use `fundsMoved` to decide whether to pay again.
+
 ## What it checks
 
 - **Provider pool.** Each network lists several keyless public RPC providers (Base: `mainnet.base.org`, PublicNode, dRPC, Tenderly Gateway, Pocket Network, thirdweb; Base Sepolia: `sepolia.base.org`, PublicNode, Tenderly Gateway, thirdweb, Pocket Network). At least two distinct hostnames are required and duplicates are rejected before any network call.
@@ -345,7 +347,20 @@ Node 20+, no dependencies or installation:
 node examples/free-api-replay.mjs
 ```
 
-[`examples/free-api-replay.mjs`](examples/free-api-replay.mjs) on `main` is standalone: save that file and run it from any directory. Use this current script rather than an older release archive, which may still target the previous host. It makes exactly two serial POST requests to the **free** `https://api.usebiu.com/v1/x402/verify` endpoint, using the existing public Base Sepolia fixture with its authorization nonce. Only the second request's expected amount changes (`1000` → `1001` atomic USDC). Expected output fields, not fabricated live responses:
+[`examples/free-api-replay.mjs`](examples/free-api-replay.mjs) is standalone. Save this revision and run it from any directory. It makes up to two serial POST requests to the **free** `https://api.usebiu.com/v1/x402/verify` endpoint, using the existing public Base Sepolia fixture with its authorization nonce. Only the second request's expected amount changes (`1000` → `1001` atomic USDC).
+
+With the package built from this revision, run the same checks from an ES module. This prints only a pass/fail summary for the public fixture. The published 0.5.3 package checks fewer fields.
+
+```js
+import { runReplay } from "x402-settlement-verifier/replay";
+const matched = await runReplay({ write: () => {} });
+console.log({ matched });
+process.exitCode = matched ? 0 : 1;
+```
+
+Both checks must identify the same network and transaction. Neither request supplies a facilitator claim. The expected responses have `facilitatorClaimedSuccess: null`, `facilitatorClaimContradicted: false` and no disagreement observations. The positive must match the recorded parties, token, amount, authorization binding, block and transfer log 37 (`0x25`), with two distinct HTTPS provider hosts and a finalized height covering that block. The negative must report the exact 1000 versus 1001 amount mismatch without settlement evidence. The v1 API reports this in English. A changed message or a different rejection fails the comparison.
+
+Expected fields in the standalone script's output
 
 ```text
 case=exact-amount     httpStatus=200 status=checked verdict=settled  boundBy=authorization matched=true
@@ -359,7 +374,7 @@ Actual output is newline-delimited JSON containing the request, check time, HTTP
 To reuse just the HTTP call with an **already-known** transaction:
 
 ```js
-import { verifyViaFreeApi } from "./examples/free-api-replay.mjs";
+import { verifyViaFreeApi } from "x402-settlement-verifier/replay";
 
 // Obtain these terms from your original quote, not by copying the observed transfer.
 const observation = await verifyViaFreeApi({
@@ -373,13 +388,14 @@ const observation = await verifyViaFreeApi({
 if (observation.status !== "checked") {
   // Preserve an unresolved check. Respect Retry-After for later manual checks.
 } else if (observation.result.verdict === "settled") {
-  // Record a chain observation; retain order association and delivery separately.
+  // "checked" validates the envelope only. Compare the reference, original terms,
+  // finality and log index before recording an event. Keep order and delivery separate.
 } else {
   // Preserve the actual verdict. Do NOT automatically repay, resubmit or fulfill.
 }
 ```
 
-The client does not discover a missing transaction hash, correlate invoices, deduplicate fulfillment or authorize retries. An `amount-only` result does not become an authorization-bound result merely because a quote ID is retained elsewhere. Finalized checks are asynchronous (~13 minutes on Base), not a synchronous release gate. Public RPC history and rate limits may prevent a live replay; the existing conformance-fixture tests remain offline, distinct from a live API call.
+For an example that checks those fields before returning an event key, see the [read-only receipt adapter](docs/paystage-readonly-integration.md). The client does not discover a missing transaction hash, correlate invoices, deduplicate fulfillment or authorize retries. An `amount-only` result does not become an authorization-bound result merely because a quote ID is retained elsewhere. Finalized checks are asynchronous (~13 minutes on Base), not a synchronous release gate. Public RPC history and rate limits may prevent a live replay; the existing conformance-fixture tests remain offline, distinct from a live API call.
 
 ## Runnable examples
 

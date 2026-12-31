@@ -43,5 +43,5 @@ export interface RunReplayOptions {
 }
 
 /** Run the exact-amount / amount-plus-one replay cases against the free endpoint.
- * Returns `true` only when every case matched its expected verdict. */
+ * Returns `true` only for the recorded finalized transfer and its specific +1 amount rejection. */
 export declare function runReplay(options?: RunReplayOptions): Promise<boolean>;
