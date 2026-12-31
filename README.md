@@ -109,6 +109,16 @@ else { /* pending / unavailable / contradictory: HTTP 503, never release */ }
 
 The core guard never marks `pending` / `unavailable` / `contradictory` / `rejected` as consumed, so a retry can still legitimately settle. `verdict: "replayed"` never lies about the transaction — it means a previous identical key was claimed. `guard.release(key)` is exposed for handlers that accept a claim and later want to let a retry through (e.g. when downstream delivery fails).
 
+### Upgrading a replay store
+
+Transaction keys now end in a decimal log index. `"0x25"`, `"37"` and `37` identify the same event. Distinct indices identify separate events, without proving order binding or delivery. Use nonnegative safe integers through `9007199254740991` or decimal / `0x` strings up to 80 characters. Missing or invalid indices yield HTTP 503 on the transaction path. Authorization keys are unchanged.
+
+The in-memory store normalizes equivalent keys on claim, lookup and release. It loses claims on restart. For a shared or persistent store, the guard checks old lowercase unpadded hex keys via synchronous `has` and makes one atomic decimal `claim`. This assumes legacy writers have stopped.
+
+1. Pause claims across all writers and snapshot the live records. Run `normalizeStoredReplayKey(key)` from `x402-settlement-verifier/middleware` over a copy. Review unmapped keys and collisions before resuming, including any custom encodings.
+2. Preserve each active claim, its metadata and the latest expiry for equivalent keys. Keep non-expiring claims indefinitely. Verify all active records map to blocked events, including padded and mixed-case indices.
+3. Switch all writers together using a unique constraint or atomic insert. Keep the old data for audit. Before rollback, reconcile claims made since cutover. Restoring an older snapshot alone could allow a second delivery.
+
 ### Express
 
 ```js
@@ -342,6 +352,8 @@ case=exact-amount     httpStatus=200 status=checked verdict=settled  boundBy=aut
 case=amount-plus-one httpStatus=200 status=checked verdict=rejected                        matched=true
 ```
 
+The hosted `verifyViaFreeApi` helper returns `httpStatus`, `scope` (BIU `client` or `edge`), and the raw `retryAfter` header. Default calls make one attempt. For one optional read-only retry, use `verifyViaFreeApi(terms, { retryRateLimit: true, timeoutMs: 75000 })`. Only a BIU 429 with code `RATE_LIMITED`, recognized scope and integer delay in seconds qualifies. The entire delay plus jitter must fit the remaining budget. A 60 s wait exceeds the default 20 s, so queue the check for later. Never retry payment. The direct RPC verifier has a separate provider policy.
+
 Actual output is newline-delimited JSON containing the request, check time, HTTP status, Cloudflare Ray if present, and full verifier response. Exit code 0 means both expected outcomes matched; any other outcome exits 1. A 20-second timeout, redirects, malformed response or HTTP error stops the replay without a retry or payment. `pending`, `unavailable` and `contradictory` remain inconclusive. This is our historical fixture, not an external customer transaction, order association or delivery proof.
 
 To reuse just the HTTP call with an **already-known** transaction:
@@ -400,7 +412,7 @@ res = biu_verify_payment({"network": "eip155:8453", "payTo": "0x…", "amount": 
 # protocol="auto" routes to the unified multi-protocol POST /v1/verify (x402 / Solana / Tempo MPP / L402)
 ```
 
-Every request sends `User-Agent: biu-x402-python/0.1.2 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
+Every request sends `User-Agent: biu-x402-python/0.1.3 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
 
 It also ships the buyer-side `inspect_x402_challenge` guard, the seller-side `X402SellerGuard` / `MemoryReplayStore` replay guard, a zero-dependency ASGI middleware (`ASGIReplayGuardMiddleware`, works with FastAPI/Starlette) and `create_agent_tools()` for the two super-tools. Tests: `python3 -m unittest discover -s python/tests -v`. See [`python/README.md`](python/README.md).
 

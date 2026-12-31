@@ -27,6 +27,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
+from .chains import CIRCLE_USDC_BY_NETWORK
+
 __all__ = [
     "REDACTED_SCHEMA",
     "REDACTED_PRIVACY_NOTICE",
@@ -219,15 +221,10 @@ def redact_evidence(result: Mapping[str, Any]) -> Dict[str, Any]:
     bound_by = result.get("boundBy")
     bound_by = scrub_redacted_text(bound_by.strip()) if isinstance(bound_by, str) else None
 
-    # Network is a public CAIP-2 chain id (e.g. the Solana mainnet id is a
-    # well-known chain reference, not a counterparty key), so it is kept
-    # verbatim when it looks like one; anything else is scrubbed.
+    # Only known chain identifiers are safe to copy verbatim into a public receipt.
     raw_network = result.get("network")
     raw_network = raw_network.strip() if isinstance(raw_network, str) else ""
-    if len(raw_network) <= 64:
-        network = raw_network if re.fullmatch(r"[A-Za-z0-9:._-]+", raw_network) else scrub_redacted_text(raw_network)
-    else:
-        network = scrub_redacted_text(raw_network[:64])
+    network = raw_network if raw_network in CIRCLE_USDC_BY_NETWORK else ""
 
     amount = _pick_scalar(evidence.get("amount"), result.get("amount"))
     block_ts = evidence.get("blockTimestamp")

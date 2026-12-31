@@ -225,6 +225,19 @@ test("audit rejects bad input, HTTP errors, malformed JSON and fetch failures wi
   assert.match(r.stderr, /request to .* failed: socket hang up/);
 });
 
+test("CLI rejects HTTP 202 even with a plausible API result", async () => {
+  for (const [args, body] of [
+    [["audit", AUDIT.endpointUrl], AUDIT],
+    [["prepay", AUDIT.endpointUrl], PREPAY],
+    [["verify", "--tx", TX, "--pay-to", PAYTO, "--amount", "1000"], VERIFY],
+  ]) {
+    const result = await invoke([...args, "--json"], { fetch: fakeFetch(body, { status: 202 }) });
+    assert.equal(result.code, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /HTTP 202/);
+  }
+});
+
 test("prepay posts targetUrl to /v1/prepay/check and prints decision, grade, score and reasons", async () => {
   const fetch = fakeFetch(PREPAY);
   const r = await invoke(["prepay", "https://seller.example.com/paid", "--method", "POST", "--agent-id", "1242407"], { fetch });

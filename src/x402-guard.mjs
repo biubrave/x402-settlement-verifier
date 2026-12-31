@@ -485,7 +485,7 @@ async function runPrepayAudit(auditUrl, result, url, policy, fetchFn) {
   } catch {
     return { ok: false, code: "PREPAY_AUDIT_UNAVAILABLE", message: "Prepay audit returned invalid JSON." };
   }
-  if (response.ok && isPlainObject(data) && data.ok === true && data.safe !== false) {
+  if (response.ok && response.status === 200 && isPlainObject(data) && data.ok === true && data.safe !== false) {
     return { ok: true };
   }
   const code = isPlainObject(data) && (data.ok === false || data.safe === false)

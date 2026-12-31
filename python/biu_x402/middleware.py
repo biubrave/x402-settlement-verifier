@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import threading
 import time
 from typing import Any, Callable, Dict, Mapping, Optional
@@ -32,6 +33,7 @@ __all__ = [
     "X402SellerGuard",
     "ASGIReplayGuardMiddleware",
     "build_replay_key",
+    "normalize_stored_replay_key",
     "decode_payment_response_proof",
     "get_proof_from_headers",
 ]
@@ -77,6 +79,7 @@ class MemoryReplayStore:
     def claim(self, key: str, metadata: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
         if not isinstance(key, str) or not key:
             raise ValueError("Replay claim requires a non-empty string key.")
+        key = normalize_stored_replay_key(key) or key
         now = time.time()
         with self._lock:
             self._prune(now)
@@ -92,9 +95,10 @@ class MemoryReplayStore:
 
     def release(self, key: str) -> None:
         with self._lock:
-            self._map.pop(key, None)
+            self._map.pop(normalize_stored_replay_key(key) or key, None)
 
     def has(self, key: str) -> bool:
+        key = normalize_stored_replay_key(key) or key
         now = time.time()
         with self._lock:
             existing = self._map.get(key)
@@ -106,6 +110,28 @@ class MemoryReplayStore:
         with self._lock:
             self._prune(time.time())
             return len(self._map)
+
+
+def _replay_index(value: Any) -> Optional[int]:
+    """Match the JS SDK's exact integer range and bounded ASCII syntax."""
+    if isinstance(value, str) and len(value) <= 80 and re.fullmatch(r"0[xX][0-9A-Fa-f]+|[0-9]+", value):
+        value = int(value, 16 if value[:2].lower() == "0x" else 10)
+    return value if type(value) is int and 0 <= value <= 2**53 - 1 else None
+
+
+def normalize_stored_replay_key(key: str) -> Optional[str]:
+    """Normalize a stored tx index for migration, returning None for manual review."""
+    if not isinstance(key, str):
+        return None
+    if key.startswith("authorization:"):
+        return key
+    if not key.startswith("tx:"):
+        return None
+    parts = key[3:].rsplit(":", 2)
+    if len(parts) != 3 or not all(parts):
+        return None
+    index = _replay_index(parts[2])
+    return f"tx:{parts[0]}:{parts[1]}:{index}" if index is not None else None
 
 
 def build_replay_key(*, network: Optional[str], boundBy: Optional[str] = None,
@@ -143,8 +169,9 @@ def build_replay_key(*, network: Optional[str], boundBy: Optional[str] = None,
         if not network:
             return None
         return f"authorization:{key_network}:{norm(payer) or ''}:{norm(authorizationNonce)}"
-    if network and transaction and logIndex is not None:
-        return f"tx:{key_network}:{norm(transaction)}:{str(logIndex)}"
+    index = _replay_index(logIndex)
+    if network and transaction and index is not None:
+        return f"tx:{key_network}:{norm(transaction)}:{index}"
     return None
 
 
@@ -251,9 +278,24 @@ class X402SellerGuard:
         if input_payload.get("paymentResponse"):
             body["paymentResponse"] = input_payload["paymentResponse"]
         try:
-            return biu_verify_payment(body)
+            data = biu_verify_payment(body)
         except Exception as e:  # noqa: BLE001 - fail closed to unavailable
             return {"verdict": "unavailable", "reason": f"Verification failed: {e}"}
+        if (not isinstance(data, dict) or data.get("ok") is not True or
+                data.get("schema") != "biu-x402-settlement/v1" or
+                data.get("readOnly") is not True or data.get("stored") is not False or
+                data.get("fundsMoved") is not False):
+            return {"verdict": "unavailable", "reason": "Hosted verifier returned an unexpected envelope."}
+        if data.get("verdict") == "settled":
+            # Never change replay namespaces or substitute a proof for hosted evidence.
+            binding = "authorization" if body.get("authorizationNonce") else "amount-only"
+            evidence = data.get("evidence")
+            if (data.get("boundBy") != binding or not isinstance(evidence, dict) or
+                    not isinstance(evidence.get("transaction"), str) or not evidence["transaction"] or
+                    (binding == "authorization" and
+                     (not isinstance(evidence.get("from"), str) or not evidence["from"]))):
+                return {"verdict": "unavailable", "reason": "Missing or inconsistent hosted settlement evidence."}
+        return data
 
     def guard(self, proof: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
         proof = dict(proof or {})
@@ -311,12 +353,25 @@ class X402SellerGuard:
                 "reason": "Settled transfer lacks the fields needed to build a replay key.",
             }
 
-        claim = self.store.claim(key, {
-            "settledAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "transaction": transaction,
-            "network": self.network,
-        })
-        if not claim["claimed"]:
+        # Read retired RPC hex keys. All live writers must atomically claim decimal.
+        try:
+            legacy = False
+            if key.startswith("tx:"):
+                prefix, index = key.rsplit(":", 1)
+                legacy = self.store.has(f"{prefix}:{int(index):#x}")
+                if not isinstance(legacy, bool):
+                    raise TypeError("Expected synchronous has()")
+            claimed = not legacy and self.store.claim(key, {
+                "settledAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "transaction": transaction,
+                "network": self.network,
+            })["claimed"]
+            if not isinstance(claimed, bool):
+                raise TypeError("Expected synchronous claim()")
+        except Exception:
+            return {"ok": False, "http_status": 503, "verdict": "unavailable",
+                    "evidence": evidence, "reason": "Replay store unavailable."}
+        if not claimed:
             return {
                 "ok": False, "http_status": 409, "verdict": "replayed",
                 "evidence": evidence, "key": key, "boundBy": bound_by,

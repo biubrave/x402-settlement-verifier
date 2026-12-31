@@ -50,6 +50,7 @@ from .middleware import (
     MemoryReplayStore,
     X402SellerGuard,
     build_replay_key,
+    normalize_stored_replay_key,
     decode_payment_response_proof,
     get_proof_from_headers,
 )
@@ -64,7 +65,7 @@ from .redact import (
 )
 from .tools import create_agent_tools
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 __all__ = [
     "__version__",
@@ -87,6 +88,7 @@ __all__ = [
     "X402SellerGuard",
     "ASGIReplayGuardMiddleware",
     "build_replay_key",
+    "normalize_stored_replay_key",
     "decode_payment_response_proof",
     "get_proof_from_headers",
     "create_agent_tools",

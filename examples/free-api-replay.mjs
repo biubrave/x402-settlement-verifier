@@ -1,5 +1,6 @@
 // Node.js 20+, no dependencies, wallet, signature, registration or payment.
 // Run: node examples/free-api-replay.mjs
+import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 export const FREE_ENDPOINT = "https://api.usebiu.com/v1/x402/verify";
@@ -19,27 +20,49 @@ const VERDICTS = new Set(["settled", "rejected", "pending", "unavailable", "cont
 
 // An illustrative HTTP call, not a payment executor, SDK or order/replay registry.
 // HTTP 200 means the CHECK ran, not that the payment settled.
-export async function verifyViaFreeApi(request, { fetcher = globalThis.fetch, timeoutMs = 20_000 } = {}) {
+export async function verifyViaFreeApi(request, { fetcher = globalThis.fetch, timeoutMs = 20_000, retryRateLimit = false } = {}) {
   const observation = {
     checkedAt: new Date().toISOString(),
     endpoint: FREE_ENDPOINT,
     httpStatus: null,
     cfRay: null,
     retryAfter: null,
+    scope: null,
   };
   try {
-    const response = await fetcher(FREE_ENDPOINT, {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify(request), // HTTP accepts flat fields, not {expected: {...}}.
-      redirect: "error", // Never follow a redirect to a payment or another host.
-      credentials: "omit",
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    observation.httpStatus = response.status;
-    observation.cfRay = response.headers.get("cf-ray");
-    observation.retryAfter = response.headers.get("retry-after");
-    if (!response.ok) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    const deadline = performance.now() + timeoutMs;
+    const body = JSON.stringify(request); // Reuse exactly the same expected terms.
+    const send = async () => {
+      // A transport failure on retry has no HTTP status or headers of its own.
+      Object.assign(observation, { httpStatus: null, cfRay: null, retryAfter: null, scope: null });
+      const response = await fetcher(FREE_ENDPOINT, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body, redirect: "error", credentials: "omit", signal,
+      });
+      observation.httpStatus = response.status;
+      observation.cfRay = response.headers.get("cf-ray");
+      observation.retryAfter = response.headers.get("retry-after");
+      if (response.status === 429) {
+        let data;
+        try { data = await response.json(); } catch { /* Non-BIU or malformed 429. */ }
+        if (data?.ok === false && data.code === "RATE_LIMITED" && ["client", "edge"].includes(data.scope)) {
+          observation.scope = data.scope;
+        }
+      }
+      return response;
+    };
+    let response = await send();
+    // Only the free, read-only BIU verifier can opt into one delayed retry.
+    if (retryRateLimit === true && observation.scope && /^[0-9]{1,9}$/.test(observation.retryAfter)) {
+      const delay = Number(observation.retryAfter) * 1000 + 1 + Math.floor(Math.random() * 250);
+      if (delay < deadline - performance.now()) {
+        await wait(delay, undefined, { signal });
+        if (performance.now() < deadline && !signal.aborted) response = await send();
+      }
+    }
+    if (response.status !== 200) {
       return { ...observation, status: "http-error", result: null,
         error: `HTTP ${response.status}: check not completed; this does not establish payment failure.` };
     }
@@ -54,7 +77,7 @@ export async function verifyViaFreeApi(request, { fetcher = globalThis.fetch, ti
     return { ...observation, status: "checked", result };
   } catch (error) {
     return { ...observation, status: "request-error", result: null,
-      error: `${error.name}: check not completed; do not automatically pay or resubmit settlement.` };
+      error: `${error?.name || "Error"}: check not completed; do not automatically pay or resubmit settlement.` };
   }
 }
 

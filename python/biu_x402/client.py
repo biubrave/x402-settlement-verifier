@@ -19,7 +19,10 @@ error raises rather than reporting success.
 
 from __future__ import annotations
 
+import http.client
 import json
+import random
+import time
 import urllib.error
 import urllib.request
 from decimal import Decimal
@@ -48,7 +51,7 @@ PREPAY_CHECK_PATH = "/v1/prepay/check"
 PREPAY_AUDIT_PATH = "/v1/x402/audit"
 UNIFIED_VERIFY_PATH = "/v1/verify"
 
-SDK_VERSION = "0.1.2"
+SDK_VERSION = "0.1.3"
 DEFAULT_USER_AGENT = f"biu-x402-python/{SDK_VERSION} (+https://usebiu.com)"
 
 # Live server contract: `method` must be GET or POST. HEAD is rejected with
@@ -96,13 +99,25 @@ VERIFY_PATHS: Dict[str, str] = {
 class BiuClientError(Exception):
     """Raised when a BIU API call cannot be completed or fails closed."""
 
+    def __init__(self, message: str = "", *, status: Optional[int] = None,
+                 scope: Optional[str] = None, retry_after: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
+        self.scope = scope
+        self.retry_after = retry_after
+
 
 class BiuMethodError(BiuClientError, ValueError):
     """Raised client-side when ``method`` is not GET or POST (e.g. HEAD)."""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def _default_opener() -> Any:
-    return urllib.request.build_opener()
+    return urllib.request.build_opener(_NoRedirect())
 
 
 def _normalize_method(method: Any) -> str:
@@ -150,7 +165,8 @@ def _usd_decimal_str(value: Any, field: str = "max_expected_usd") -> str:
 
 
 def _post_json(url: str, payload: Mapping[str, Any], *, timeout: float,
-               opener: Any, user_agent: Optional[str] = None) -> Any:
+               opener: Any, user_agent: Optional[str] = None,
+               retry_rate_limit: bool = False) -> Any:
     """POST JSON, return parsed JSON. Raises BiuClientError on any failure.
 
     Every request carries a clean, non-browser ``User-Agent`` (overridable)
@@ -164,6 +180,24 @@ def _post_json(url: str, payload: Mapping[str, Any], *, timeout: float,
         "Accept": "application/json",
         "User-Agent": user_agent or DEFAULT_USER_AGENT,
     }
+    started = time.monotonic()
+    try:
+        return _send_json(url, body, headers, opener, timeout)
+    except BiuClientError as error:
+        if (retry_rate_limit is not True or error.status != 429 or
+                error.scope is None or error.retry_after is None):
+            raise
+        delay = error.retry_after + random.uniform(0.001, 0.250)
+        if delay >= timeout - (time.monotonic() - started):
+            raise
+        time.sleep(delay)
+        remaining = timeout - (time.monotonic() - started)
+        if remaining <= 0:
+            raise
+        return _send_json(url, body, headers, opener, remaining)
+
+
+def _send_json(url, body, headers, opener, timeout):
     request = urllib.request.Request(
         url,
         data=body,
@@ -172,26 +206,38 @@ def _post_json(url: str, payload: Mapping[str, Any], *, timeout: float,
     )
     try:
         with opener.open(request, timeout=timeout) as resp:
-            status = getattr(resp, "status", 200)
+            status = getattr(resp, "status", None)
+            response_headers = getattr(resp, "headers", None)
             raw = resp.read()
     except urllib.error.HTTPError as e:
-        # Read the error body when possible so callers can surface the reason.
+        status, response_headers = e.code, e.headers
         try:
-            err_raw = e.read()
-        except Exception:
-            err_raw = b""
-        raise BiuClientError(
-            f"BIU {_path_of(url)} returned HTTP {e.code}"
-            + (f": {_decode_body(err_raw)}" if err_raw else "")
-        )
+            raw = e.read(4096)
+        except (OSError, http.client.HTTPException):
+            raw = b""
+        finally:
+            e.close()
     except urllib.error.URLError as e:
         raise BiuClientError(f"BIU {_path_of(url)} unreachable: {e.reason}")
     except TimeoutError:
         raise BiuClientError(f"BIU {_path_of(url)} timed out after {timeout:.1f}s")
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
         raise BiuClientError(f"BIU {_path_of(url)} network error: {e}")
-    if status < 200 or status >= 300:
-        raise BiuClientError(f"BIU {_path_of(url)} returned HTTP {status}")
+    if status != 200:
+        scope = retry_after = None
+        if status == 429:
+            try:
+                data = json.loads(raw)
+            except (ValueError, RecursionError):
+                data = None
+            if (isinstance(data, dict) and data.get("ok") is False and
+                    data.get("code") == "RATE_LIMITED" and data.get("scope") in ("client", "edge")):
+                scope = data["scope"]
+                value = (response_headers or {}).get("Retry-After", "")
+                if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 9:
+                    retry_after = int(value)
+        raise BiuClientError(f"BIU {_path_of(url)} returned HTTP {status}",
+                             status=status, scope=scope, retry_after=retry_after)
     try:
         return json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as e:
@@ -202,14 +248,6 @@ def _path_of(url: str) -> str:
     from urllib.parse import urlsplit
     split = urlsplit(url)
     return f"{split.netloc}{split.path}"
-
-
-def _decode_body(raw: bytes) -> str:
-    try:
-        text = raw.decode("utf-8").strip()
-        return text[:500]
-    except UnicodeDecodeError:
-        return "<binary error body>"
 
 
 def biu_prepay_check(
@@ -316,6 +354,7 @@ def biu_verify_payment(
     protocol: str = "x402",
     api_base: str = DEFAULT_API_BASE,
     timeout: float = 15.0,
+    retry_rate_limit: bool = False,
     opener: Optional[Any] = None,
     user_agent: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -338,6 +377,8 @@ def biu_verify_payment(
     ``payload`` is the expected terms + optional proof (e.g.
     ``{"network", "payTo", "amount", "transaction"}``).  It is never mutated.
 
+    Set retry_rate_limit=True for at most one delayed read-only retry of a
+    recognized BIU 429 within the timeout budget on the official endpoint.
     Fails closed on transport/HTTP errors or malformed responses by raising
     :class:`BiuClientError`; a successful HTTP call returns the parsed envelope
     (``{"verdict": "settled" | "pending" | "rejected" | "contradictory"
@@ -356,4 +397,5 @@ def biu_verify_payment(
         body["protocol"] = key
     return _post_json(url, body, timeout=timeout,
                       opener=opener if opener is not None else _default_opener(),
-                      user_agent=user_agent)
+                      user_agent=user_agent,
+                      retry_rate_limit=retry_rate_limit is True and api_base == DEFAULT_API_BASE)

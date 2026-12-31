@@ -232,7 +232,7 @@ test("tsc type-check runs only if a local TypeScript compiler is already install
     return;
   }
   const dts = readdirSync(TYPES_DIR).filter((f) => f.endsWith(".d.ts")).map((f) => join(TYPES_DIR, f));
-  const run = spawnSync(tsc, ["--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "NodeNext", "--moduleResolution", "NodeNext", ...dts], {
+  const run = spawnSync(tsc, ["--noEmit", "--strict", "--target", "ES2022", "--module", "NodeNext", "--moduleResolution", "NodeNext", ...dts, "fixtures/vercel-tools.mts"], {
     cwd: ROOT, encoding: "utf8", timeout: 120_000,
   });
   assert.equal(run.status, 0, `tsc -noEmit reported errors:\n${run.stdout}\n${run.stderr}`);

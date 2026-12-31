@@ -4,7 +4,7 @@ Zero-dependency Python 3.10+ SDK for the [BIU x402 settlement verifier](https://
 
 Pure standard library (`urllib`, `json`, `base64`, `decimal`, `ipaddress`, `threading`, `time`). Read-only: holds no keys, moves no funds, stores nothing.
 
-Every HTTP request sends a clean `User-Agent: biu-x402-python/0.1.2 (+https://usebiu.com)` (override with the `user_agent=` argument), `Accept: application/json` and `Content-Type: application/json`. No browser `Origin` header is ever sent (the live API rejects browser-origin requests and bare `Python-urllib` at the edge).
+Every HTTP request sends a clean `User-Agent: biu-x402-python/0.1.3 (+https://usebiu.com)` (override with the `user_agent=` argument), `Accept: application/json` and `Content-Type: application/json`. No browser `Origin` header is ever sent (the live API rejects browser-origin requests and bare `Python-urllib` at the edge).
 
 ## Install
 
@@ -28,6 +28,10 @@ python -m biu_x402 redact < result.json                               # offline:
 ```
 
 After `pip install biu-x402` the same commands are available as `biu-x402`. Flags: `--method GET|POST`, `--api-base URL`, `--json` (raw envelope), `--protocol auto|x402|solana|usdc` (verify; default `auto` = unified `/v1/verify`, the only endpoint that accepts `--redact`'s `privacyMode`), `--redact`, `--agent-id ID` (prepay), `--file PATH` (redact). `verify` prints `format_redacted_summary` by default. Exit `0` = check ran, `2` = invalid input / HTTP error. HTTP 200 means the check ran, not that payment settled; `pending` / `unavailable` / `contradictory` are not proof of non-payment.
+
+## Rate limits on the free verifier
+
+Catch `BiuClientError` and inspect `status`, `scope` (BIU `client` or `edge`) and `retry_after` (seconds, if known). By default there is one attempt. Only `biu_verify_payment(payload, retry_rate_limit=True, timeout=75)` opts into one retry on the official API after a recognized BIU `RATE_LIMITED` 429 with an integer delay and known scope. The wait plus jitter must fit the remaining budget. The default 15 seconds cannot fit a 60-second delay. Queue a later read-only check without resubmitting payment. Only HTTP 200 can return a result. Inspect its verdict separately.
 
 ## The two unified super-tools
 
@@ -124,6 +128,16 @@ result = guard.guard({"transaction": "0x…"})
 
 A canonical replay key is claimed atomically right after a `settled` verdict, so a duplicate or concurrent submission gets `verdict == "replayed"` (HTTP 409). `pending` / `unavailable` / `contradictory` / `rejected` never consume a key.
 
+### Upgrading a replay store
+
+Transaction keys now end in a decimal log index. `"0x25"`, `"37"` and `37` identify the same event. Distinct indices identify separate events, without proving order binding or delivery. Use nonnegative safe integers through `9007199254740991` or decimal / `0x` strings up to 80 characters. Missing or invalid indices yield HTTP 503 on the transaction path. Authorization keys are unchanged.
+
+The in-memory store normalizes equivalent keys on claim, lookup and release. It loses claims on restart. For a shared or persistent store, the guard checks old lowercase unpadded hex keys via synchronous `has` and makes one atomic decimal `claim`. This assumes legacy writers have stopped.
+
+1. Pause claims across all writers and snapshot the live records. Run `normalize_stored_replay_key(key)` from `biu_x402` over a copy. Review unmapped keys and collisions before resuming, including any custom encodings.
+2. Preserve each active claim, its metadata and the latest expiry for equivalent keys. Keep non-expiring claims indefinitely. Verify all active records map to blocked events, including padded and mixed-case indices.
+3. Switch all writers together using a unique constraint or atomic insert. Keep the old data for audit. Before rollback, reconcile claims made since cutover. Restoring an older snapshot alone could allow a second delivery.
+
 ## ASGI middleware (FastAPI / Starlette, no framework import)
 
 ```python
@@ -161,4 +175,4 @@ uv run --python 3.10 python -m unittest discover -s python/tests -v
 
 Releases are published by `.github/workflows/publish-pypi.yml` with PyPI OIDC Trusted Publishing — no `PYPI_API_TOKEN` or repository secret is stored.
 One-time PyPI setup (*Your projects → Publishing → Add a new pending publisher*): PyPI Project Name `biu-x402`, Owner `biubrave`, Repository `x402-settlement-verifier`, Workflow `publish-pypi.yml`, Environment left empty.
-Maintainers bump `version` in `python/pyproject.toml` (and `SDK_VERSION` in `python/biu_x402/client.py`), then run the workflow (default `dry_run: true` only tests/builds) or publish a GitHub release.
+Maintainers bump `version` in `python/pyproject.toml`, `__version__` in `python/biu_x402/__init__.py` and `SDK_VERSION` in `python/biu_x402/client.py`, then run the workflow (default `dry_run: true` only tests/builds) or publish a GitHub release.
