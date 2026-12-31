@@ -21,4 +21,43 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - name: Run unit and offline conformance tests
-        run: npm test
+        run: node --test test/*.mjs
+
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -B -m unittest discover -s tests
+        working-directory: python
+
+  types:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check declarations without a framework dependency
+        run: |
+          npm install --ignore-scripts --no-save --package-lock=false --no-audit --no-fund typescript@5.8.3
+          node --test test/test-types.mjs
+      - name: Type-check the packed adapter with the real AI SDK
+        run: |
+          package=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP")
+          cd "$RUNNER_TEMP"
+          mkdir consumer && cd consumer
+          echo '{"private":true,"type":"module"}' > package.json
+          npm install --ignore-scripts --no-audit --no-fund "../$package" ai@7.1.23 typescript@5.8.3 @types/node@22.20.8 @types/json-schema@7.0.15
+          cat > consumer.mts <<'EOF'
+          import { generateText, tool, jsonSchema } from "ai";
+          import { toVercelAiTools } from "x402-settlement-verifier/agent-tools";
+          const tools = toVercelAiTools({ tool, jsonSchema });
+          const useInTextGeneration: NonNullable<Parameters<typeof generateText>[0]["tools"]> = tools;
+          EOF
+          node_modules/.bin/tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext consumer.mts
