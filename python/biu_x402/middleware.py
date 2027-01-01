@@ -47,6 +47,23 @@ VERDICTS = frozenset(
 DEFAULT_MAX_ENTRIES = 10000
 DEFAULT_TTL_SECONDS = 86400
 
+_EVM_TX_HASH_RE = re.compile(r"0x[0-9a-fA-F]{64}")
+_ZERO_TX_HASH = "0x" + "0" * 64
+_POSITIVE_INT_RE = re.compile(r"[1-9][0-9]*")
+
+
+def _is_valid_evm_tx_hash(value: Any) -> bool:
+    return (isinstance(value, str) and _EVM_TX_HASH_RE.fullmatch(value) is not None
+            and value.lower() != _ZERO_TX_HASH)
+
+
+def _is_valid_nonce(value: Any) -> bool:
+    return isinstance(value, str) and _EVM_TX_HASH_RE.fullmatch(value) is not None
+
+
+def _is_positive_int_string(value: Any) -> bool:
+    return isinstance(value, str) and _POSITIVE_INT_RE.fullmatch(value) is not None
+
 
 class MemoryReplayStore:
     """Bounded, TTL'd, thread-safe in-memory store of claimed replay keys.
@@ -125,22 +142,36 @@ def _replay_index(value: Any) -> Optional[int]:
 def normalize_stored_replay_key(key: str) -> Optional[str]:
     """Normalize a stored transaction-event key for a reviewed migration.
 
-    ``tx:<network>:<tx>:<hex|decimal>`` maps to the canonical decimal
-    ``tx:<network>:<tx>:<logIndex>``.  Legacy
+    ``tx:<network>:<tx>:<hex|decimal>`` maps to the canonical event key
+    ``tx:<network>:<tx>:<logIndex>``: known network aliases (``base``,
+    ``base-sepolia``, ...), compared after trimming and lower-casing, collapse to
+    their CAIP-2 id; EVM 32-byte transaction hashes are lower-cased; and the index
+    becomes canonical decimal.  Unknown/custom networks keep their spelling and
+    case, and non-EVM transaction ids keep their case.  Legacy
     ``authorization:<network>:<payer>:<nonce>`` keys carry no transaction or log
-    index and cannot be mapped to a chain event, so they return ``None`` for manual
-    review (map them through order records before cutover; never delete them to
-    free an event).  Unknown keys also return ``None``.
+    index and cannot be mapped to a chain event, so they return ``None`` for
+    manual review (map them through order records before cutover; never delete
+    them to free an event).  Unknown prefixes and non-canonical encodings also
+    return ``None``: audit every stored key explicitly before migrating — nothing
+    here rewrites custom key schemes automatically.
     """
-    if not isinstance(key, str):
+    if not isinstance(key, str) or not key.startswith("tx:"):
         return None
-    if not key.startswith("tx:"):
+    net_tx, sep, index_text = key[3:].rpartition(":")
+    if not sep:
         return None
-    parts = key[3:].rsplit(":", 2)
-    if len(parts) != 3 or not all(parts):
+    network, sep2, tx = net_tx.rpartition(":")
+    if not sep2 or not network or not tx:
         return None
-    index = _replay_index(parts[2])
-    return f"tx:{parts[0]}:{parts[1]}:{index}" if index is not None else None
+    index = _replay_index(index_text)
+    if index is None:
+        return None
+    canonical = _canonical_network(network.strip().lower()) or _canonical_network(network)
+    key_network = canonical if canonical is not None else network
+    solana = key_network.startswith("solana:")
+    norm_tx = (tx.lower()
+               if not solana and re.fullmatch(r"0[xX][0-9a-fA-F]{64}", tx) else tx)
+    return f"tx:{key_network}:{norm_tx}:{index}"
 
 
 def _legacy_authorization_key(*, network: Any, payer: Any,
@@ -324,14 +355,66 @@ class X402SellerGuard:
                 data.get("fundsMoved") is not False):
             return {"verdict": "unavailable", "reason": "Hosted verifier returned an unexpected envelope."}
         if data.get("verdict") == "settled":
-            # Never change replay namespaces or substitute a proof for hosted evidence.
+            # Never change replay namespaces or substitute a proof for hosted
+            # evidence. Fail closed unless the response is bound to exactly the
+            # terms that were requested: same rule (boundBy), same finalized
+            # event, same network, payTo, amount (and payer). The hosted schema
+            # does NOT emit a top-level authorizationNonce; it is checked only
+            # when present, and evidence.from remains mandatory for
+            # authorization mode.
             binding = "authorization" if body.get("authorizationNonce") else "amount-only"
             evidence = data.get("evidence")
-            if (data.get("boundBy") != binding or not isinstance(evidence, dict) or
-                    not isinstance(evidence.get("transaction"), str) or not evidence["transaction"] or
-                    (binding == "authorization" and
-                     (not isinstance(evidence.get("from"), str) or not evidence["from"]))):
-                return {"verdict": "unavailable", "reason": "Missing or inconsistent hosted settlement evidence."}
+            ev = evidence if isinstance(evidence, dict) else {}
+            requested_tx = body.get("transaction")
+            if not isinstance(requested_tx, str) or not requested_tx:
+                decoded = decode_payment_response_proof(body.get("paymentResponse"))
+                requested_tx = decoded.get("transaction") if decoded else None
+            ev_tx = ev.get("transaction")
+            top_tx = data.get("transaction")
+            tx_ok = (
+                _is_valid_evm_tx_hash(ev_tx)
+                and _is_valid_evm_tx_hash(requested_tx)
+                and ev_tx.lower() == requested_tx.lower()
+                and (not isinstance(top_tx, str) or not top_tx
+                     or top_tx.lower() == ev_tx.lower())
+            )
+            body_canonical = _canonical_network(body.get("network"))
+            resp_network = data.get("network")
+            if resp_network is None or resp_network == "":
+                network_ok = True
+            else:
+                resp_canonical = _canonical_network(resp_network)
+                network_ok = (resp_canonical == body_canonical if resp_canonical is not None
+                              else resp_network == body.get("network"))
+            if body_canonical is not None:
+                evm_network = body_canonical.startswith("eip155:")
+            else:
+                evm_network = bool(re.match(r"^eip155:", str(body.get("network") or ""),
+                                            re.IGNORECASE))
+
+            def same_address(a: Any, b: Any) -> bool:
+                if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
+                    return False
+                return a.lower() == b.lower() if evm_network else a == b
+
+            pay_to_ok = same_address(ev.get("to"), body.get("payTo"))
+            amount_ok = (_is_positive_int_string(ev.get("amount"))
+                         and ev.get("amount") == body.get("amount"))
+            payer_ok = not body.get("payer") or same_address(ev.get("from"), body.get("payer"))
+            from_known = (not body.get("authorizationNonce")
+                          or (isinstance(ev.get("from"), str) and ev.get("from") != ""))
+            data_nonce = data.get("authorizationNonce")
+            nonce_ok = (
+                data_nonce is None
+                or (isinstance(data_nonce, str)
+                    and isinstance(body.get("authorizationNonce"), str)
+                    and data_nonce.lower() == body["authorizationNonce"].lower())
+            )
+            if (data.get("boundBy") != binding or not tx_ok or not network_ok
+                    or not pay_to_ok or not amount_ok or not payer_ok
+                    or not from_known or not nonce_ok):
+                return {"verdict": "unavailable",
+                        "reason": "Missing or inconsistent hosted settlement evidence."}
         return data
 
     def guard(self, proof: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
@@ -344,7 +427,30 @@ class X402SellerGuard:
         if self._payer:
             expected["payer"] = self._payer
 
-        authorization_nonce = proof.get("authorizationNonce") or self._authorizationNonce
+        # Merchant-configured payment terms win: a caller-supplied nonce may never
+        # silently replace the configured authorizationNonce. Validate both values
+        # and reject an explicit conflict BEFORE any verification or replay-store
+        # interaction (0 verifier calls, 0 claims). A same-nonce difference in hex
+        # case is allowed.
+        configured_nonce = self._authorizationNonce
+        fixed_nonce = None if configured_nonce is None or configured_nonce == "" else configured_nonce
+        supplied_nonce = proof.get("authorizationNonce")
+        supplied_present = supplied_nonce is not None
+        if ((fixed_nonce is not None and not _is_valid_nonce(fixed_nonce))
+                or (supplied_present and not _is_valid_nonce(supplied_nonce))):
+            return {
+                "ok": False, "http_status": 402, "verdict": "rejected",
+                "evidence": None,
+                "reason": "Authorization nonce must be a 0x-prefixed 32-byte hex string.",
+            }
+        if (fixed_nonce is not None and supplied_present
+                and fixed_nonce.lower() != supplied_nonce.lower()):
+            return {
+                "ok": False, "http_status": 402, "verdict": "rejected",
+                "evidence": None,
+                "reason": "Authorization nonce conflicts with configured payment terms.",
+            }
+        authorization_nonce = fixed_nonce if fixed_nonce is not None else supplied_nonce
         input_payload: Dict[str, Any] = {"expected": dict(expected)}
         if authorization_nonce:
             expected["authorizationNonce"] = authorization_nonce
@@ -376,9 +482,22 @@ class X402SellerGuard:
         payer = evidence.get("from") or proof.get("payer") or self._payer or None
         # The replay identity comes only from the verified result, never from
         # caller input: the finalized transfer event's transaction and log index
-        # must exist.
+        # must exist.  A malformed (non 32-byte, zero) EVM transaction identity
+        # fails closed before it can become a replay key; non-EVM ids keep their
+        # existing handling.
         transaction = evidence.get("transaction") or None
         log_index = evidence.get("logIndex")
+        canonical_net = _canonical_network(self.network)
+        if canonical_net is not None:
+            is_evm_net = canonical_net.startswith("eip155:")
+        else:
+            is_evm_net = bool(re.match(r"^eip155:", self.network, re.IGNORECASE))
+        if is_evm_net and not _is_valid_evm_tx_hash(transaction):
+            return {
+                "ok": False, "http_status": 503, "verdict": "unavailable",
+                "evidence": evidence,
+                "reason": "Settled transfer lacks the fields needed to build a replay key.",
+            }
         bound_by = "authorization" if result.get("boundBy") == "authorization" else "tx"
         nonce = (result.get("authorizationNonce") or authorization_nonce) if bound_by == "authorization" else None
 

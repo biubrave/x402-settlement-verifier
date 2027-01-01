@@ -807,3 +807,240 @@ test("hosted verifier: maps envelope, treats non-200 / bad schema as unavailable
   const vThrow = await createHostedX402Verifier({ fetcher: throws })({ expected: { network: NETWORK, payTo: PAY_TO, amount: "1000" }, transaction: TX });
   assert.equal(vThrow.verdict, "unavailable");
 });
+
+/* ---------- authorization nonce precedence (review gap 1) ---------- */
+
+test("seller guard: conflicting caller nonce is rejected before verification (0 verifier calls, 0 claims)", async () => {
+  const otherNonce = "0x" + "dd".repeat(32);
+  for (const configured of [NONCE, "0x" + "CC".repeat(32)]) {
+    let calls = 0;
+    const guard = createX402SellerGuard({
+      network: NETWORK, payTo: PAY_TO, amount: "1000", authorizationNonce: configured,
+      verify: async () => { calls += 1; return settledAuthorization(); },
+    });
+    const result = await guard({ transaction: TX, authorizationNonce: otherNonce });
+    assert.deepEqual(result, {
+      ok: false, httpStatus: 402, verdict: "rejected", evidence: null,
+      reason: "Authorization nonce conflicts with configured payment terms.",
+    });
+    assert.equal(calls, 0);
+    assert.equal(guard.store.size(), 0);
+  }
+  let hostedCalls = 0;
+  const hosted = createX402SellerGuard({
+    mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000", authorizationNonce: NONCE,
+    fetcher: async () => { hostedCalls += 1; return Response.json(hostedSettlement); },
+  });
+  const r = await hosted({ transaction: TX, authorizationNonce: otherNonce });
+  assert.equal(r.httpStatus, 402);
+  assert.equal(r.verdict, "rejected");
+  assert.equal(r.evidence, null);
+  assert.equal(r.reason, "Authorization nonce conflicts with configured payment terms.");
+  assert.equal(hostedCalls, 0);
+  assert.equal(hosted.store.size(), 0);
+});
+
+test("seller guard: same nonce in different hex case is accepted; configured nonce wins", async () => {
+  let seen = null;
+  const guard = createX402SellerGuard({
+    network: NETWORK, payTo: PAY_TO, amount: "1000", authorizationNonce: NONCE,
+    verify: async input => { seen = input; return settledAuthorization(); },
+  });
+  const upper = "0x" + "CC".repeat(32);
+  const first = await guard({ transaction: TX, authorizationNonce: upper });
+  assert.equal(first.httpStatus, 200);
+  assert.equal(seen.expected.authorizationNonce, NONCE);
+  assert.equal(first.key, `tx:${NETWORK}:${TX}:1`);
+  // A proof with no nonce still uses the configured one; the event stays claimed.
+  const again = await guard({ transaction: TX });
+  assert.equal(again.httpStatus, 409);
+  assert.equal(seen.expected.authorizationNonce, NONCE);
+  assert.equal(guard.store.size(), 1);
+  // Without a configured nonce the caller-supplied one is passed through.
+  let suppliedSeen = null;
+  const free = createX402SellerGuard({
+    network: NETWORK, payTo: PAY_TO, amount: "1000",
+    verify: async input => {
+      suppliedSeen = input;
+      return settledAuthorization({ authorizationNonce: upper });
+    },
+  });
+  const r = await free({ transaction: TX, authorizationNonce: upper });
+  assert.equal(r.httpStatus, 200);
+  assert.equal(suppliedSeen.expected.authorizationNonce, upper);
+});
+
+test("seller guard: malformed nonce (configured or supplied) is rejected before verification", async () => {
+  let calls = 0;
+  const verifier = async () => { calls += 1; return settledByAmount(); };
+  const reason = "Authorization nonce must be a 0x-prefixed 32-byte hex string.";
+  for (const bad of ["not-a-nonce", "0x1234", "0x" + "zz".repeat(32), ""]) {
+    const guard = createX402SellerGuard({
+      network: NETWORK, payTo: PAY_TO, amount: "1000", verify: verifier,
+    });
+    const result = await guard({ transaction: TX, authorizationNonce: bad });
+    assert.deepEqual(result, { ok: false, httpStatus: 402, verdict: "rejected", evidence: null, reason }, bad);
+    assert.equal(guard.store.size(), 0);
+  }
+  for (const bad of ["0x1234", "0x" + "zz".repeat(32), 123]) {
+    const guard = createX402SellerGuard({
+      network: NETWORK, payTo: PAY_TO, amount: "1000", authorizationNonce: bad, verify: verifier,
+    });
+    const result = await guard({ transaction: TX });
+    assert.deepEqual(result, { ok: false, httpStatus: 402, verdict: "rejected", evidence: null, reason }, String(bad));
+    assert.equal(guard.store.size(), 0);
+  }
+  assert.equal(calls, 0);
+});
+
+/* ---------- hosted response-to-request binding (review gap 2) ---------- */
+
+test("hosted verifier rejects settled responses that do not bind to the requested terms", async () => {
+  const otherTx = "0x" + "dd".repeat(32);
+  const otherPayTo = "0x" + "33".repeat(20);
+  const zeroTx = "0x" + "0".repeat(64);
+  const valid = { ...hostedSettlement, network: NETWORK, transaction: TX };
+  const cases = [
+    ["wrong evidence tx", { evidence: { ...valid.evidence, transaction: otherTx } }],
+    ["mismatched top-level tx", { transaction: otherTx }],
+    ["zero evidence tx", { transaction: zeroTx, evidence: { ...valid.evidence, transaction: zeroTx } }],
+    ["malformed evidence tx", { evidence: { ...valid.evidence, transaction: "0x1234" } }],
+    ["malformed top-level tx", { transaction: "not-a-tx" }],
+    ["wrong network", { network: "eip155:84532" }],
+    ["wrong payTo", { evidence: { ...valid.evidence, to: otherPayTo } }],
+    ["missing payTo", { evidence: { ...valid.evidence, to: undefined } }],
+    ["wrong amount", { evidence: { ...valid.evidence, amount: "999" } }],
+    ["zero amount", { evidence: { ...valid.evidence, amount: "0" } }],
+    ["padded amount", { evidence: { ...valid.evidence, amount: "01000" } }],
+    ["decimal amount", { evidence: { ...valid.evidence, amount: "1000.0" } }],
+    ["wrong boundBy", { boundBy: "authorization" }],
+    ["unexpected top-level nonce", { authorizationNonce: NONCE }],
+  ];
+  for (const [label, override] of cases) {
+    const reply = { ...valid, ...override };
+    const guard = createX402SellerGuard({
+      mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000",
+      fetcher: async () => Response.json(reply),
+    });
+    const result = await guard({ transaction: TX });
+    assert.equal(result.httpStatus, 503, label);
+    assert.equal(result.verdict, "unavailable", label);
+    assert.equal(guard.store.size(), 0, label);
+  }
+  // Sanity: the unmodified reply settles, and a network alias matches the request.
+  for (const network of [NETWORK, "base"]) {
+    const guard = createX402SellerGuard({
+      mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000",
+      fetcher: async () => Response.json({ ...valid, network }),
+    });
+    assert.equal((await guard({ transaction: TX })).httpStatus, 200, network);
+  }
+});
+
+test("hosted verifier enforces requested payer and falls back to the decoded paymentResponse transaction", async () => {
+  const otherPayer = "0x" + "44".repeat(20);
+  const otherTx = "0x" + "dd".repeat(32);
+  const valid = {
+    ...hostedSettlement, network: NETWORK, transaction: TX,
+    evidence: { ...hostedSettlement.evidence, from: PAYER, to: PAY_TO, amount: "1000" },
+  };
+  for (const evidence of [
+    { ...valid.evidence, from: otherPayer },
+    { ...valid.evidence, from: undefined },
+  ]) {
+    const guard = createX402SellerGuard({
+      mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000", payer: PAYER,
+      fetcher: async () => Response.json({ ...valid, evidence }),
+    });
+    const r = await guard({ transaction: TX });
+    assert.equal(r.httpStatus, 503);
+    assert.equal(guard.store.size(), 0);
+  }
+  const okGuard = createX402SellerGuard({
+    mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000", payer: PAYER,
+    fetcher: async () => Response.json(valid),
+  });
+  assert.equal((await okGuard({ transaction: TX })).httpStatus, 200);
+
+  // No transaction sent: the decoded PAYMENT-RESPONSE header supplies the requested hash.
+  const proof = { paymentResponse: b64({ transaction: TX }) };
+  let seenBody = null;
+  const okFallback = createX402SellerGuard({
+    mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000",
+    fetcher: async (url, init) => { seenBody = JSON.parse(init.body); return Response.json(valid); },
+  });
+  assert.equal((await okFallback(proof)).httpStatus, 200);
+  assert.equal(seenBody.transaction, undefined);
+  const badFallback = createX402SellerGuard({
+    mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000",
+    fetcher: async () => Response.json({
+      ...valid, evidence: { ...valid.evidence, transaction: otherTx },
+    }),
+  });
+  const rBad = await badFallback(proof);
+  assert.equal(rBad.httpStatus, 503);
+  assert.equal(badFallback.store.size(), 0);
+});
+
+test("hosted verifier: authorization mode checks evidence.from and any top-level nonce", async () => {
+  const authSettled = {
+    ok: true, schema: "biu-x402-settlement/v1", readOnly: true, stored: false, fundsMoved: false,
+    ...settledAuthorization(),
+  };
+  const make = reply => createX402SellerGuard({
+    mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000", authorizationNonce: NONCE,
+    fetcher: async () => Response.json(reply),
+  });
+  // Hosted schema omits top-level authorizationNonce: absent is fine.
+  const noNonce = { ...authSettled };
+  delete noNonce.authorizationNonce;
+  const ok = make(noNonce);
+  assert.equal((await ok({ transaction: TX })).httpStatus, 200);
+  assert.equal((await ok({ transaction: TX })).httpStatus, 409);
+  // Present top-level nonce must match the requested one (case-insensitive).
+  assert.equal((await make({ ...authSettled, authorizationNonce: "0x" + "CC".repeat(32) })({ transaction: TX })).httpStatus, 200);
+  const mismatch = make({ ...authSettled, authorizationNonce: "0x" + "dd".repeat(32) });
+  const rMismatch = await mismatch({ transaction: TX });
+  assert.equal(rMismatch.httpStatus, 503);
+  assert.equal(mismatch.store.size(), 0);
+  // Authorization mode still requires evidence.from.
+  const noFrom = make({ ...noNonce, evidence: { ...noNonce.evidence, from: undefined } });
+  assert.equal((await noFrom({ transaction: TX })).httpStatus, 503);
+  assert.equal(noFrom.store.size(), 0);
+});
+
+/* ---------- normalizeStoredReplayKey canonicalization (review gap 3) ---------- */
+
+test("normalizeStoredReplayKey canonicalizes known aliases, EVM hash case and hex log index", () => {
+  const upperTx = "0x" + "AA".repeat(32);
+  const lowerTx = "0x" + "aa".repeat(32);
+  assert.equal(normalizeStoredReplayKey(`tx:base:${upperTx}:0x2d`), `tx:${NETWORK}:${lowerTx}:45`);
+  assert.equal(normalizeStoredReplayKey(`tx:base:0X${"AA".repeat(32)}:1`), `tx:${NETWORK}:${lowerTx}:1`);
+  assert.equal(normalizeStoredReplayKey(`tx:  BASE :${upperTx}:0X002D`), `tx:${NETWORK}:${lowerTx}:45`);
+  assert.equal(normalizeStoredReplayKey(`tx:${NETWORK}:${upperTx}:45`), `tx:${NETWORK}:${lowerTx}:45`);
+  assert.equal(normalizeStoredReplayKey(`tx:BASE-SEPOLIA:${upperTx}:5`), `tx:eip155:84532:${lowerTx}:5`);
+  assert.equal(normalizeStoredReplayKey(`tx:base-sepolia:${upperTx}:0x5`), `tx:eip155:84532:${lowerTx}:5`);
+  // Zero hash is still a 32-byte hex hash for the case rule.
+  const zeroTx = "0x" + "0".repeat(64);
+  assert.equal(normalizeStoredReplayKey(`tx:base:${zeroTx}:1`), `tx:${NETWORK}:${zeroTx}:1`);
+  // Legacy authorization namespace keys return null for manual review.
+  assert.equal(normalizeStoredReplayKey(`authorization:${NETWORK}:${PAYER}:${NONCE}`), null);
+  // Custom prefixes / non-canonical encodings return null: audit before migrating.
+  for (const bad of [
+    `custom:${NETWORK}:${upperTx}:1`,
+    `tx:base:${upperTx}`,
+    `tx:base:${upperTx}:-1`,
+    `tx:base:${upperTx}:0x`,
+    `tx:base:${upperTx}:1.5`,
+  ]) {
+    assert.equal(normalizeStoredReplayKey(bad), null, bad);
+  }
+  // Solana aliases canonicalize but keep base58 case.
+  const solTx = "AbCdEf";
+  assert.equal(
+    normalizeStoredReplayKey(`tx:solana-mainnet:${solTx}:0x3`),
+    buildReplayKey({ network: "solana-mainnet", transaction: solTx, logIndex: 3 }),
+  );
+  // Unknown/custom networks keep their spelling and case.
+  assert.equal(normalizeStoredReplayKey(`tx:solana:DevNet:${solTx}:1`), `tx:solana:DevNet:${solTx}:1`);
+});

@@ -24,6 +24,29 @@ const VERDICTS = new Set(["settled", "pending", "rejected", "contradictory", "un
 const DEFAULT_MAX_ENTRIES = 10000;
 const DEFAULT_TTL_MS = 86400000;
 
+/* ---------- shared validation helpers ---------- */
+
+const EVM_TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+const ZERO_TX_HASH = "0x" + "0".repeat(64);
+const POSITIVE_INT_RE = /^[1-9][0-9]*$/;
+
+/* A non-zero 32-byte EVM transaction hash (`0x` + 64 hex). Malformed or zero
+ * transaction identity must fail closed before it can become a replay key. */
+function isValidEvmTxHash(value) {
+  return typeof value === "string" && EVM_TX_HASH_RE.test(value) && value.toLowerCase() !== ZERO_TX_HASH;
+}
+
+/* A bytes32 EIP-3009 authorization nonce (`0x` + 64 hex; zero is technically valid). */
+function isValidNonce(value) {
+  return typeof value === "string" && EVM_TX_HASH_RE.test(value);
+}
+
+/* A USDC atomic-unit amount as a positive integer string (no sign, no decimals,
+ * no leading zeros). */
+function isPositiveIntString(value) {
+  return typeof value === "string" && POSITIVE_INT_RE.test(value);
+}
+
 /* ---------- replay store ---------- */
 
 /* Bounded, TTL'd in-memory store of claimed replay keys.
@@ -179,10 +202,36 @@ export function createHostedX402Verifier({
     }
     if (data.verdict === "settled") {
       // Never change replay namespaces or fill in missing hosted evidence from the proof.
+      // Fail closed unless the response is bound to exactly the terms that were requested:
+      // same rule (boundBy), same finalized event, same network, payTo, amount (and payer).
+      // The hosted schema does NOT emit a top-level `authorizationNonce`; it is checked
+      // only when present, and evidence.from remains mandatory for authorization mode.
       const binding = body.authorizationNonce ? "authorization" : "amount-only";
       const evidence = data.evidence;
-      if (data.boundBy !== binding || typeof evidence?.transaction !== "string" || !evidence.transaction
-          || (body.authorizationNonce && (typeof evidence.from !== "string" || !evidence.from))) {
+      const requestedTx = typeof body.transaction === "string" && body.transaction
+        ? body.transaction
+        : (decodePaymentResponseProof(body.paymentResponse)?.transaction ?? null);
+      const txOk = isValidEvmTxHash(evidence?.transaction)
+        && isValidEvmTxHash(requestedTx)
+        && evidence.transaction.toLowerCase() === requestedTx.toLowerCase()
+        && (typeof data.transaction !== "string" || !data.transaction
+          || data.transaction.toLowerCase() === evidence.transaction.toLowerCase());
+      const bodyCanonical = canonicalNetwork(body.network);
+      const respCanonical = data.network == null || data.network === "" ? undefined : canonicalNetwork(data.network);
+      const networkOk = respCanonical === undefined
+        ? true
+        : (respCanonical !== null ? respCanonical === bodyCanonical : data.network === body.network);
+      const evmNetwork = bodyCanonical !== null ? bodyCanonical.startsWith("eip155:") : /^eip155:/i.test(String(body.network));
+      const sameAddress = (a, b) => (typeof a === "string" && typeof b === "string" && a !== "" && b !== ""
+        && (evmNetwork ? a.toLowerCase() === b.toLowerCase() : a === b));
+      const payToOk = sameAddress(evidence?.to, body.payTo);
+      const amountOk = isPositiveIntString(evidence?.amount) && evidence.amount === body.amount;
+      const payerOk = !body.payer || sameAddress(evidence?.from, body.payer);
+      const fromKnown = !body.authorizationNonce || (typeof evidence?.from === "string" && evidence.from !== "");
+      const nonceOk = data.authorizationNonce == null
+        || (typeof data.authorizationNonce === "string" && typeof body.authorizationNonce === "string"
+          && data.authorizationNonce.toLowerCase() === body.authorizationNonce.toLowerCase());
+      if (data.boundBy !== binding || !txOk || !networkOk || !payToOk || !amountOk || !payerOk || !fromKnown || !nonceOk) {
         return { verdict: "unavailable", reason: "Missing or inconsistent hosted settlement evidence." };
       }
     }
@@ -205,19 +254,32 @@ function replayIndex(value) {
 }
 
 /** Normalize a stored transaction-event key for a reviewed migration.
- * `tx:<network>:<tx>:<hex|decimal>` maps to the canonical decimal
- * `tx:<network>:<tx>:<logIndex>`. Legacy `authorization:<network>:<payer>:<nonce>`
- * keys carry no transaction or log index and cannot be mapped to a chain event, so
- * they return null for manual review (map them through order records before cutover;
- * never delete them to free an event). Unknown keys also return null. */
+ * `tx:<network>:<tx>:<hex|decimal>` maps to the canonical event key
+ * `tx:<network>:<tx>:<logIndex>`: known network aliases (`base`, `base-sepolia`, ...),
+ * compared after trimming and lower-casing, collapse to their CAIP-2 id; EVM 32-byte
+ * transaction hashes are lower-cased; and the index becomes canonical decimal.
+ * Unknown/custom networks keep their spelling and case, and non-EVM transaction ids
+ * keep their case. Legacy `authorization:<network>:<payer>:<nonce>` keys carry no
+ * transaction or log index and cannot be mapped to a chain event, so they return
+ * null for manual review (map them through order records before cutover; never
+ * delete them to free an event). Unknown prefixes and non-canonical encodings also
+ * return null: audit every stored key explicitly before migrating — nothing here
+ * rewrites custom key schemes automatically. */
 export function normalizeStoredReplayKey(key) {
-  if (typeof key !== "string") return null;
-  if (!key.startsWith("tx:")) return null;
+  if (typeof key !== "string" || !key.startsWith("tx:")) return null;
   const end = key.lastIndexOf(":");
   const start = key.lastIndexOf(":", end - 1);
   if (start <= 3 || end <= start + 1) return null;
+  const network = key.slice(3, start);
+  const tx = key.slice(start + 1, end);
+  if (!network || !tx) return null;
   const index = replayIndex(key.slice(end + 1));
-  return index === null ? null : key.slice(0, end + 1) + index;
+  if (index === null) return null;
+  const canonical = canonicalNetwork(network.trim().toLowerCase()) ?? canonicalNetwork(network);
+  const keyNetwork = canonical ?? network;
+  const solana = keyNetwork.startsWith("solana:");
+  const normTx = !solana && /^0[xX][0-9a-fA-F]{64}$/.test(tx) ? tx.toLowerCase() : tx;
+  return `tx:${keyNetwork}:${normTx}:${index}`;
 }
 
 /* Legacy published SDKs (0.5.4 and earlier) stored authorization-bound claims under
@@ -322,9 +384,34 @@ export function createX402SellerGuard(options = {}) {
   const guard = async function guard(proofInput) {
     const proof = proofInput && typeof proofInput === "object" ? proofInput : {};
 
-    const authorizationNonce = typeof proof.authorizationNonce === "string" && proof.authorizationNonce
-      ? proof.authorizationNonce
-      : (typeof o.authorizationNonce === "string" && o.authorizationNonce ? o.authorizationNonce : null);
+    // Merchant-configured payment terms win: a caller-supplied nonce may never
+    // silently replace the configured authorizationNonce. Validate both values and
+    // reject an explicit conflict BEFORE any verification or replay-store interaction
+    // (0 verifier calls, 0 claims). A same-nonce difference in hex case is allowed.
+    const configuredNonce = o.authorizationNonce;
+    const fixedNonce = configuredNonce == null || configuredNonce === "" ? null : configuredNonce;
+    const suppliedNonce = proof.authorizationNonce;
+    if ((fixedNonce !== null && !isValidNonce(fixedNonce))
+        || (suppliedNonce != null && !isValidNonce(suppliedNonce))) {
+      return {
+        ok: false,
+        httpStatus: 402,
+        verdict: "rejected",
+        evidence: null,
+        reason: "Authorization nonce must be a 0x-prefixed 32-byte hex string.",
+      };
+    }
+    if (fixedNonce !== null && suppliedNonce != null
+        && fixedNonce.toLowerCase() !== suppliedNonce.toLowerCase()) {
+      return {
+        ok: false,
+        httpStatus: 402,
+        verdict: "rejected",
+        evidence: null,
+        reason: "Authorization nonce conflicts with configured payment terms.",
+      };
+    }
+    const authorizationNonce = fixedNonce ?? suppliedNonce ?? null;
     const input = {
       expected: { ...expected, ...(authorizationNonce ? { authorizationNonce } : {}) },
       ...(proof.transaction ? { transaction: proof.transaction } : {}),
@@ -362,8 +449,21 @@ export function createX402SellerGuard(options = {}) {
     const payer = evidence.from ?? proof.payer ?? expected.payer ?? null;
     // The replay identity comes only from the verified result, never from caller
     // input: the finalized transfer event's transaction and log index must exist.
+    // A malformed (non 32-byte, zero) EVM transaction identity fails closed before
+    // it can become a replay key; non-EVM ids keep their existing handling.
     const transaction = evidence.transaction ?? null;
     const logIndex = evidence.logIndex ?? null;
+    const canonicalNet = canonicalNetwork(expected.network);
+    if ((canonicalNet === null ? /^eip155:/i.test(expected.network) : canonicalNet.startsWith("eip155:"))
+        && !isValidEvmTxHash(transaction)) {
+      return {
+        ok: false,
+        httpStatus: 503,
+        verdict: "unavailable",
+        evidence,
+        reason: "Settled transfer lacks the fields needed to build a replay key.",
+      };
+    }
     const boundBy = result.boundBy === "authorization" ? "authorization" : "tx";
     const nonce = boundBy === "authorization"
       ? (result.authorizationNonce || authorizationNonce)

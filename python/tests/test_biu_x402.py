@@ -606,6 +606,42 @@ class TestReplayStore(unittest.TestCase):
         store.release(prefix + "0x25")
         self.assertFalse(store.has(prefix + "37"))
 
+    def test_normalize_stored_replay_key_canonicalizes_aliases_hash_case_and_index(self):
+        upper_tx = "0x" + "AA" * 32
+        lower_tx = "0x" + "aa" * 32
+        base = _canonical_network("base")
+        self.assertEqual(normalize_stored_replay_key(f"tx:base:{upper_tx}:0x2d"),
+                         f"tx:{base}:{lower_tx}:45")
+        self.assertEqual(normalize_stored_replay_key(f"tx:base:0X{upper_tx[2:]}:1"),
+                         f"tx:{base}:{lower_tx}:1")
+        self.assertEqual(normalize_stored_replay_key(f"tx:  BASE :{upper_tx}:0X002D"),
+                         f"tx:{base}:{lower_tx}:45")
+        self.assertEqual(normalize_stored_replay_key(f"tx:{base}:{upper_tx}:45"),
+                         f"tx:{base}:{lower_tx}:45")
+        self.assertEqual(normalize_stored_replay_key(f"tx:BASE-SEPOLIA:{upper_tx}:5"),
+                         f"tx:{_canonical_network('base-sepolia')}:{lower_tx}:5")
+        self.assertEqual(normalize_stored_replay_key(f"tx:base-sepolia:{upper_tx}:0x5"),
+                         f"tx:{_canonical_network('base-sepolia')}:{lower_tx}:5")
+        # Zero hash is still a 32-byte hex hash for the case rule.
+        zero_tx = "0x" + "0" * 64
+        self.assertEqual(normalize_stored_replay_key(f"tx:base:{zero_tx}:1"),
+                         f"tx:{base}:{zero_tx}:1")
+        # Legacy authorization namespace keys return None for manual review.
+        self.assertIsNone(normalize_stored_replay_key("authorization:eip155:8453:abc:0x25"))
+        # Custom prefixes / non-canonical encodings return None: audit before migrating.
+        for bad in (f"custom:{base}:{upper_tx}:1", f"tx:base:{upper_tx}",
+                    f"tx:base:{upper_tx}:-1", f"tx:base:{upper_tx}:0x",
+                    f"tx:base:{upper_tx}:1.5"):
+            self.assertIsNone(normalize_stored_replay_key(bad), bad)
+        # Solana aliases canonicalize but keep base58 case.
+        sol_tx = "AbCdEf"
+        self.assertEqual(
+            normalize_stored_replay_key(f"tx:solana-mainnet:{sol_tx}:0x3"),
+            build_replay_key(network="solana-mainnet", transaction=sol_tx, logIndex=3))
+        # Unknown/custom networks keep their spelling and case.
+        self.assertEqual(normalize_stored_replay_key(f"tx:solana:DevNet:{sol_tx}:1"),
+                         f"tx:solana:DevNet:{sol_tx}:1")
+
     def test_ttl_expiry(self):
         s = MemoryReplayStore(ttl_seconds=1)
         self.assertTrue(s.claim("k")["claimed"])
@@ -657,7 +693,8 @@ class TestSellerGuard(unittest.TestCase):
                 "ok": True, "schema": "biu-x402-settlement/v1", "readOnly": True,
                 "stored": False, "fundsMoved": False, "verdict": "settled",
                 "boundBy": "authorization" if nonce else "amount-only",
-                "evidence": {"transaction": tx, "from": PAY_TO, "logIndex": "0x2"},
+                "evidence": {"transaction": tx, "from": PAY_TO, "to": PAY_TO,
+                             "amount": "1000", "logIndex": "0x2"},
             }
             invalid = [
                 {"ok": False}, {"schema": "other"}, {"readOnly": False},
@@ -793,11 +830,12 @@ class TestSellerGuard(unittest.TestCase):
         self.assertEqual(key("0x1FFFFFFFFFFFFF"), "tx:eip155:8453:0xaa:9007199254740991")
 
     def test_invalid_log_index_never_claims(self):
+        tx = "0x" + "aa" * 32
         for index in [None, "", " 1", "1\n", "-1", "+1", "0x", "0xg", "1.5", "1e2",
                       "0" * 81, "９", True, {}, [1], -1, 1.5, float("nan"), float("inf"),
                       2**53, "9007199254740992", "0x20000000000000"]:
             self.assertIsNone(build_replay_key(network="base", transaction="0xAA", logIndex=index))
-            verify = self._settled_verifier(evidence={"transaction": "0xAA", "logIndex": index})
+            verify = self._settled_verifier(evidence={"transaction": tx, "logIndex": index})
             guard = X402SellerGuard("base", PAY_TO, "1000", verify=verify)
             result = guard({})
             self.assertEqual(result["http_status"], 503)
@@ -806,12 +844,13 @@ class TestSellerGuard(unittest.TestCase):
 
     def test_shared_store_mixed_log_index_race(self):
         store = MemoryReplayStore()
+        tx = "0x" + "aa" * 32
         indices = [37, "0x25", "37", "0X0025"]
         barrier = threading.Barrier(len(indices))
         results = []
 
         def worker(i, index):
-            verify = self._settled_verifier(evidence={"transaction": "0xAA", "logIndex": index})
+            verify = self._settled_verifier(evidence={"transaction": tx, "logIndex": index})
             guard = X402SellerGuard("base" if i % 2 else "eip155:8453", PAY_TO, "1000",
                                     replay_store=store, verify=verify)
             barrier.wait(timeout=5)
@@ -823,13 +862,16 @@ class TestSellerGuard(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(sorted(r["http_status"] for r in results), [200, 409, 409, 409])
-        self.assertEqual({r["key"] for r in results}, {"tx:eip155:8453:0xaa:37"})
+        self.assertEqual({r["key"] for r in results},
+                         {f"tx:{_canonical_network('base')}:{tx}:37"})
         self.assertEqual(len(store), 1)
 
     def test_external_legacy_hex_key_blocks_decimal_without_a_second_write(self):
         store = mock.Mock()
-        store.has.side_effect = lambda key: key == "tx:eip155:8453:0xaa:0x25"
-        verify = self._settled_verifier(evidence={"transaction": "0xAA", "logIndex": 37})
+        tx = "0x" + "aa" * 32
+        hex_key = f"tx:{_canonical_network('base')}:{tx}:0x25"
+        store.has.side_effect = lambda key: key == hex_key
+        verify = self._settled_verifier(evidence={"transaction": tx, "logIndex": 37})
         guard = X402SellerGuard("base", PAY_TO, "1000", replay_store=store, verify=verify)
         self.assertEqual(guard({})["http_status"], 409)
         store.has.side_effect = RuntimeError("lookup failure")
@@ -1071,6 +1113,213 @@ class TestSellerGuard(unittest.TestCase):
                              "to": PAY_TO, "amount": "1000", "logIndex": "0x1"},
             })
         self.assertEqual(guard({"transaction": tx})["http_status"], 409)
+
+    # -- authorization nonce precedence (review gap 1) ------------------------
+
+    def test_conflicting_caller_nonce_rejected_before_verification(self):
+        other = "0x" + "dd" * 32
+        for configured in ("0x" + "cc" * 32, "0x" + "CC" * 32):
+            calls = []
+            guard = X402SellerGuard(
+                "eip155:8453", PAY_TO, "1000", authorizationNonce=configured,
+                verify=lambda inp: calls.append(inp) or self._settled_bound(
+                    bound_by="authorization", tx="0x" + "11" * 32, log_index=1))
+            result = guard({"transaction": "0x" + "11" * 32,
+                            "authorizationNonce": other})
+            self.assertEqual(result, {
+                "ok": False, "http_status": 402, "verdict": "rejected",
+                "evidence": None,
+                "reason": "Authorization nonce conflicts with configured payment terms.",
+            })
+            self.assertEqual(calls, [])
+            self.assertEqual(len(guard.store), 0)
+
+    @mock.patch("biu_x402.middleware.biu_verify_payment")
+    def test_conflicting_caller_nonce_never_calls_hosted_verifier(self, verify):
+        guard = X402SellerGuard("eip155:8453", PAY_TO, "1000",
+                                authorizationNonce="0x" + "cc" * 32)
+        result = guard({"transaction": "0x" + "11" * 32,
+                        "authorizationNonce": "0x" + "dd" * 32})
+        self.assertEqual(result["ok"], False)
+        self.assertEqual(result["http_status"], 402)
+        self.assertEqual(result["verdict"], "rejected")
+        self.assertIsNone(result["evidence"])
+        self.assertEqual(result["reason"],
+                         "Authorization nonce conflicts with configured payment terms.")
+        verify.assert_not_called()
+        self.assertEqual(len(guard.store), 0)
+
+    def test_same_nonce_different_hex_case_is_accepted(self):
+        nonce_lower = "0x" + "cc" * 32
+        nonce_upper = "0x" + "CC" * 32
+        seen = []
+        guard = X402SellerGuard(
+            "eip155:8453", PAY_TO, "1000", authorizationNonce=nonce_lower,
+            verify=lambda inp: seen.append(inp) or self._settled_bound(
+                bound_by="authorization", tx="0x" + "11" * 32, log_index=1,
+                nonce=nonce_lower))
+        first = guard({"transaction": "0x" + "11" * 32,
+                       "authorizationNonce": nonce_upper})
+        self.assertEqual(first["http_status"], 200)
+        self.assertEqual(seen[-1]["expected"]["authorizationNonce"], nonce_lower)
+        again = guard({"transaction": "0x" + "11" * 32})
+        self.assertEqual(again["http_status"], 409)
+        self.assertEqual(seen[-1]["expected"]["authorizationNonce"], nonce_lower)
+        self.assertEqual(len(guard.store), 1)
+        # With no configured nonce, the caller-supplied nonce is used.
+        seen2 = []
+        free = X402SellerGuard(
+            "eip155:8453", PAY_TO, "1000",
+            verify=lambda inp: seen2.append(inp) or self._settled_bound(
+                bound_by="authorization", tx="0x" + "22" * 32, log_index=1,
+                nonce=nonce_upper))
+        r = free({"transaction": "0x" + "22" * 32,
+                  "authorizationNonce": nonce_upper})
+        self.assertEqual(r["http_status"], 200)
+        self.assertEqual(seen2[-1]["expected"]["authorizationNonce"], nonce_upper)
+
+    def test_malformed_nonce_rejected_before_verification(self):
+        calls = []
+
+        def verifier(inp):
+            calls.append(inp)
+            return self._settled_bound(bound_by="tx", tx="0x" + "11" * 32,
+                                       log_index=1)
+
+        reason = "Authorization nonce must be a 0x-prefixed 32-byte hex string."
+        for bad in ("not-a-nonce", "0x1234", "0x" + "zz" * 32, ""):
+            guard = X402SellerGuard("eip155:8453", PAY_TO, "1000", verify=verifier)
+            result = guard({"transaction": "0x" + "11" * 32,
+                            "authorizationNonce": bad})
+            self.assertEqual(result, {
+                "ok": False, "http_status": 402, "verdict": "rejected",
+                "evidence": None, "reason": reason,
+            }, bad)
+            self.assertEqual(len(guard.store), 0, bad)
+        for bad in ("0x1234", "0x" + "zz" * 32, 123):
+            guard = X402SellerGuard("eip155:8453", PAY_TO, "1000",
+                                    authorizationNonce=bad, verify=verifier)
+            result = guard({"transaction": "0x" + "11" * 32})
+            self.assertEqual(result, {
+                "ok": False, "http_status": 402, "verdict": "rejected",
+                "evidence": None, "reason": reason,
+            }, bad)
+            self.assertEqual(len(guard.store), 0, bad)
+        self.assertEqual(calls, [])
+
+    # -- hosted response-to-request binding (review gap 2) --------------------
+
+    @staticmethod
+    def _hosted_reply(tx, **overrides):
+        reply = {
+            "ok": True, "schema": "biu-x402-settlement/v1", "readOnly": True,
+            "stored": False, "fundsMoved": False, "verdict": "settled",
+            "boundBy": "amount-only", "network": "eip155:8453",
+            "transaction": tx,
+            "evidence": {"transaction": tx, "from": PAY_TO, "to": PAY_TO,
+                         "amount": "1000", "logIndex": "0x2"},
+        }
+        reply.update(overrides)
+        return reply
+
+    @mock.patch("biu_x402.middleware.biu_verify_payment")
+    def test_hosted_settled_requires_response_to_request_binding(self, verify):
+        tx = "0x" + "11" * 32
+        other_tx = "0x" + "dd" * 32
+        other_pay_to = "0x" + "33" * 20
+        zero_tx = "0x" + "0" * 64
+        valid = self._hosted_reply(tx)
+        ev = valid["evidence"]
+        cases = [
+            ("wrong evidence tx", {"evidence": {**ev, "transaction": other_tx}}),
+            ("mismatched top-level tx", {"transaction": other_tx}),
+            ("zero evidence tx", {"transaction": zero_tx,
+                                  "evidence": {**ev, "transaction": zero_tx}}),
+            ("malformed evidence tx", {"evidence": {**ev, "transaction": "0x1234"}}),
+            ("malformed top-level tx", {"transaction": "not-a-tx"}),
+            ("wrong network", {"network": "eip155:84532"}),
+            ("wrong payTo", {"evidence": {**ev, "to": other_pay_to}}),
+            ("missing payTo", {"evidence": {**ev, "to": None}}),
+            ("wrong amount", {"evidence": {**ev, "amount": "999"}}),
+            ("zero amount", {"evidence": {**ev, "amount": "0"}}),
+            ("padded amount", {"evidence": {**ev, "amount": "01000"}}),
+            ("decimal amount", {"evidence": {**ev, "amount": "1000.0"}}),
+            ("wrong boundBy", {"boundBy": "authorization"}),
+            ("unexpected top-level nonce", {"authorizationNonce": "0x" + "ab" * 32}),
+        ]
+        for label, override in cases:
+            verify.return_value = {**valid, **override}
+            guard = X402SellerGuard("eip155:8453", PAY_TO, "1000")
+            result = guard({"transaction": tx})
+            self.assertEqual(result["http_status"], 503, label)
+            self.assertEqual(result["verdict"], "unavailable", label)
+            self.assertEqual(len(guard.store), 0, label)
+        # Sanity: the unmodified reply settles, and a network alias matches.
+        for network in ("eip155:8453", "base"):
+            verify.return_value = {**valid, "network": network}
+            guard = X402SellerGuard("eip155:8453", PAY_TO, "1000")
+            self.assertEqual(guard({"transaction": tx})["http_status"], 200, network)
+
+    @mock.patch("biu_x402.middleware.biu_verify_payment")
+    def test_hosted_settled_enforces_requested_payer(self, verify):
+        tx = "0x" + "11" * 32
+        payer = "0x" + "aa" * 20
+        other_payer = "0x" + "44" * 20
+        valid = self._hosted_reply(tx)
+        valid["evidence"] = {**valid["evidence"], "from": payer}
+        for evidence in ({**valid["evidence"], "from": other_payer},
+                         {**valid["evidence"], "from": None}):
+            verify.return_value = {**valid, "evidence": evidence}
+            guard = X402SellerGuard("eip155:8453", PAY_TO, "1000", payer=payer)
+            result = guard({"transaction": tx})
+            self.assertEqual(result["http_status"], 503)
+            self.assertEqual(len(guard.store), 0)
+        verify.return_value = valid
+        guard = X402SellerGuard("eip155:8453", PAY_TO, "1000", payer=payer)
+        self.assertEqual(guard({"transaction": tx})["http_status"], 200)
+
+    @mock.patch("biu_x402.middleware.biu_verify_payment")
+    def test_hosted_authorization_mode_checks_nonce_when_present_and_from(self, verify):
+        tx = "0x" + "11" * 32
+        payer = "0x" + "aa" * 20
+        nonce = "0x" + "cc" * 32
+        base = self._hosted_reply(tx, boundBy="authorization")
+        base["evidence"] = {**base["evidence"], "from": payer}
+        # Hosted schema omits top-level authorizationNonce: absent is fine.
+        verify.return_value = base
+        guard = X402SellerGuard("eip155:8453", PAY_TO, "1000", authorizationNonce=nonce)
+        self.assertEqual(guard({"transaction": tx})["http_status"], 200)
+        self.assertEqual(verify.call_args.args[0]["authorizationNonce"], nonce)
+        self.assertEqual(guard({"transaction": tx})["http_status"], 409)
+        # Present top-level nonce must match the requested one (case-insensitive).
+        verify.return_value = {**base, "authorizationNonce": "0x" + "CC" * 32}
+        guard = X402SellerGuard("eip155:8453", PAY_TO, "1000", authorizationNonce=nonce)
+        self.assertEqual(guard({"transaction": tx})["http_status"], 200)
+        verify.return_value = {**base, "authorizationNonce": "0x" + "dd" * 32}
+        guard = X402SellerGuard("eip155:8453", PAY_TO, "1000", authorizationNonce=nonce)
+        self.assertEqual(guard({"transaction": tx})["http_status"], 503)
+        self.assertEqual(len(guard.store), 0)
+        # Authorization mode still requires evidence.from.
+        verify.return_value = {**base, "evidence": {**base["evidence"], "from": None}}
+        guard = X402SellerGuard("eip155:8453", PAY_TO, "1000", authorizationNonce=nonce)
+        self.assertEqual(guard({"transaction": tx})["http_status"], 503)
+        self.assertEqual(len(guard.store), 0)
+
+    @mock.patch("biu_x402.middleware.biu_verify_payment")
+    def test_hosted_tx_falls_back_to_decoded_payment_response(self, verify):
+        tx = "0x" + "11" * 32
+        other_tx = "0x" + "dd" * 32
+        reply = self._hosted_reply(tx)
+        proof = {"paymentResponse": b64({"transaction": tx})}
+        verify.return_value = reply
+        guard = X402SellerGuard("eip155:8453", PAY_TO, "1000")
+        self.assertEqual(guard(proof)["http_status"], 200)
+        self.assertNotIn("transaction", verify.call_args.args[0])
+        verify.return_value = {**reply,
+                               "evidence": {**reply["evidence"], "transaction": other_tx}}
+        guard = X402SellerGuard("eip155:8453", PAY_TO, "1000")
+        self.assertEqual(guard(proof)["http_status"], 503)
+        self.assertEqual(len(guard.store), 0)
 
 
 class TestDecodeProof(unittest.TestCase):
