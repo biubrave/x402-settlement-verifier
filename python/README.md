@@ -4,7 +4,7 @@ Zero-dependency Python 3.10+ SDK for the [BIU x402 settlement verifier](https://
 
 Pure standard library (`urllib`, `json`, `base64`, `decimal`, `ipaddress`, `threading`, `time`). Read-only: holds no keys, moves no funds, stores nothing.
 
-Every HTTP request sends a clean `User-Agent: biu-x402-python/0.1.3 (+https://usebiu.com)` (override with the `user_agent=` argument), `Accept: application/json` and `Content-Type: application/json`. No browser `Origin` header is ever sent (the live API rejects browser-origin requests and bare `Python-urllib` at the edge).
+Every HTTP request sends a clean `User-Agent: biu-x402-python/0.1.4 (+https://usebiu.com)` (override with the `user_agent=` argument), `Accept: application/json` and `Content-Type: application/json`. No browser `Origin` header is ever sent (the live API rejects browser-origin requests and bare `Python-urllib` at the edge).
 
 ## Install
 
