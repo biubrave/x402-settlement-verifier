@@ -3,9 +3,12 @@
  *
  * Solves the #1 seller-side x402 pain point: concurrent /settle race conditions and
  * replayed transaction hashes / EIP-3009 authorization nonces being settled twice.
- * A canonical replay key is claimed atomically right after a `settled` verdict, so a
- * duplicate or concurrent re-submission gets verdict "replayed" (HTTP 409) instead of
- * re-releasing the paid resource. pending / unavailable / contradictory / rejected
+ * The canonical replay identity is the verified finalized on-chain transfer event
+ * (network + transaction + canonical decimal logIndex), never the binding mode. An
+ * authorizationNonce is an additional verification requirement, not a separate replay
+ * namespace. That one event key is claimed atomically right after a `settled` verdict,
+ * so a duplicate or concurrent re-submission gets verdict "replayed" (HTTP 409) instead
+ * of re-releasing the paid resource. pending / unavailable / contradictory / rejected
  * proofs are never marked consumed.
  *
  * Read-only verification: the guard holds no keys and moves no funds. It verifies a
@@ -20,6 +23,29 @@ export const HOSTED_VERIFY_URL = "https://api.usebiu.com/v1/x402/verify";
 const VERDICTS = new Set(["settled", "pending", "rejected", "contradictory", "unavailable"]);
 const DEFAULT_MAX_ENTRIES = 10000;
 const DEFAULT_TTL_MS = 86400000;
+
+/* ---------- shared validation helpers ---------- */
+
+const EVM_TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+const ZERO_TX_HASH = "0x" + "0".repeat(64);
+const POSITIVE_INT_RE = /^[1-9][0-9]*$/;
+
+/* A non-zero 32-byte EVM transaction hash (`0x` + 64 hex). Malformed or zero
+ * transaction identity must fail closed before it can become a replay key. */
+function isValidEvmTxHash(value) {
+  return typeof value === "string" && EVM_TX_HASH_RE.test(value) && value.toLowerCase() !== ZERO_TX_HASH;
+}
+
+/* A bytes32 EIP-3009 authorization nonce (`0x` + 64 hex; zero is technically valid). */
+function isValidNonce(value) {
+  return typeof value === "string" && EVM_TX_HASH_RE.test(value);
+}
+
+/* A USDC atomic-unit amount as a positive integer string (no sign, no decimals,
+ * no leading zeros). */
+function isPositiveIntString(value) {
+  return typeof value === "string" && POSITIVE_INT_RE.test(value);
+}
 
 /* ---------- replay store ---------- */
 
@@ -176,10 +202,36 @@ export function createHostedX402Verifier({
     }
     if (data.verdict === "settled") {
       // Never change replay namespaces or fill in missing hosted evidence from the proof.
+      // Fail closed unless the response is bound to exactly the terms that were requested:
+      // same rule (boundBy), same finalized event, same network, payTo, amount (and payer).
+      // The hosted schema does NOT emit a top-level `authorizationNonce`; it is checked
+      // only when present, and evidence.from remains mandatory for authorization mode.
       const binding = body.authorizationNonce ? "authorization" : "amount-only";
       const evidence = data.evidence;
-      if (data.boundBy !== binding || typeof evidence?.transaction !== "string" || !evidence.transaction
-          || (body.authorizationNonce && (typeof evidence.from !== "string" || !evidence.from))) {
+      const requestedTx = typeof body.transaction === "string" && body.transaction
+        ? body.transaction
+        : (decodePaymentResponseProof(body.paymentResponse)?.transaction ?? null);
+      const txOk = isValidEvmTxHash(evidence?.transaction)
+        && isValidEvmTxHash(requestedTx)
+        && evidence.transaction.toLowerCase() === requestedTx.toLowerCase()
+        && (typeof data.transaction !== "string" || !data.transaction
+          || data.transaction.toLowerCase() === evidence.transaction.toLowerCase());
+      const bodyCanonical = canonicalNetwork(body.network);
+      const respCanonical = data.network == null || data.network === "" ? undefined : canonicalNetwork(data.network);
+      const networkOk = respCanonical === undefined
+        ? true
+        : (respCanonical !== null ? respCanonical === bodyCanonical : data.network === body.network);
+      const evmNetwork = bodyCanonical !== null ? bodyCanonical.startsWith("eip155:") : /^eip155:/i.test(String(body.network));
+      const sameAddress = (a, b) => (typeof a === "string" && typeof b === "string" && a !== "" && b !== ""
+        && (evmNetwork ? a.toLowerCase() === b.toLowerCase() : a === b));
+      const payToOk = sameAddress(evidence?.to, body.payTo);
+      const amountOk = isPositiveIntString(evidence?.amount) && evidence.amount === body.amount;
+      const payerOk = !body.payer || sameAddress(evidence?.from, body.payer);
+      const fromKnown = !body.authorizationNonce || (typeof evidence?.from === "string" && evidence.from !== "");
+      const nonceOk = data.authorizationNonce == null
+        || (typeof data.authorizationNonce === "string" && typeof body.authorizationNonce === "string"
+          && data.authorizationNonce.toLowerCase() === body.authorizationNonce.toLowerCase());
+      if (data.boundBy !== binding || !txOk || !networkOk || !payToOk || !amountOk || !payerOk || !fromKnown || !nonceOk) {
         return { verdict: "unavailable", reason: "Missing or inconsistent hosted settlement evidence." };
       }
     }
@@ -201,45 +253,74 @@ function replayIndex(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-/** Convert a stored tx key for a reviewed migration. Keep authorization keys intact.
- * Return null for unrecognized keys so the caller can quarantine them for review. */
+/** Normalize a stored transaction-event key for a reviewed migration.
+ * `tx:<network>:<tx>:<hex|decimal>` maps to the canonical event key
+ * `tx:<network>:<tx>:<logIndex>`: known network aliases (`base`, `base-sepolia`, ...),
+ * compared after trimming and lower-casing, collapse to their CAIP-2 id; EVM 32-byte
+ * transaction hashes are lower-cased; and the index becomes canonical decimal.
+ * Unknown/custom networks keep their spelling and case, and non-EVM transaction ids
+ * keep their case. Legacy `authorization:<network>:<payer>:<nonce>` keys carry no
+ * transaction or log index and cannot be mapped to a chain event, so they return
+ * null for manual review (map them through order records before cutover; never
+ * delete them to free an event). Unknown prefixes and non-canonical encodings also
+ * return null: audit every stored key explicitly before migrating — nothing here
+ * rewrites custom key schemes automatically. */
 export function normalizeStoredReplayKey(key) {
-  if (typeof key !== "string") return null;
-  if (key.startsWith("authorization:")) return key;
-  if (!key.startsWith("tx:")) return null;
+  if (typeof key !== "string" || !key.startsWith("tx:")) return null;
   const end = key.lastIndexOf(":");
   const start = key.lastIndexOf(":", end - 1);
   if (start <= 3 || end <= start + 1) return null;
+  const network = key.slice(3, start);
+  const tx = key.slice(start + 1, end);
+  if (!network || !tx) return null;
   const index = replayIndex(key.slice(end + 1));
-  return index === null ? null : key.slice(0, end + 1) + index;
+  if (index === null) return null;
+  const canonical = canonicalNetwork(network.trim().toLowerCase()) ?? canonicalNetwork(network);
+  const keyNetwork = canonical ?? network;
+  const solana = keyNetwork.startsWith("solana:");
+  const normTx = !solana && /^0[xX][0-9a-fA-F]{64}$/.test(tx) ? tx.toLowerCase() : tx;
+  return `tx:${keyNetwork}:${normTx}:${index}`;
 }
 
-/* Build the canonical replay key for a settled proof:
- *   authorization:<network>:<payer>:<nonce>  when bound by an EIP-3009 authorization nonce,
- *   tx:<network>:<txHash>:<logIndex>         otherwise (transaction + log index).
+/* Legacy published SDKs (0.5.4 and earlier) stored authorization-bound claims under
+ * `authorization:<network>:<payer>:<nonce>`. That key has no chain-event identity, so
+ * it is never written again; it is only read to keep an existing claim blocking. */
+function legacyAuthorizationReplayKey({ network, payer, authorizationNonce }) {
+  if (!network || !authorizationNonce) return null;
+  const canonical = canonicalNetwork(network);
+  const keyNetwork = canonical ?? network;
+  const solana = (typeof network === "string" && network.startsWith("solana:")) ||
+    (canonical !== null && canonical.startsWith("solana:"));
+  const norm = v => (solana ? v : typeof v === "string" ? v.toLowerCase() : v);
+  return `authorization:${keyNetwork}:${payer ? norm(payer) : ""}:${norm(authorizationNonce)}`;
+}
+
+/* Build the canonical replay key for a verified settled transfer event:
+ *   tx:<network>:<txHash>:<logIndex>
+ * The finalized on-chain transfer (network + transaction + canonical decimal logIndex)
+ * is the single durable identity of a settlement, whatever verification rule produced
+ * the verdict. `boundBy`, `authorizationNonce` and `payer` are accepted for backwards
+ * call compatibility but never change the key: an EIP-3009 authorization is an extra
+ * verification requirement, not a separate replay namespace.
  * Known network aliases ("base", "solana", "solana-mainnet", ...) canonicalize to their
  * CAIP-2 id so the same payment yields one key however the network was spelled; unknown
  * networks keep their string verbatim. EVM hashes/addresses are lower-cased; Solana
  * values keep their case.
- * Returns null when the settled result lacks the fields needed for a stable key. */
-export function buildReplayKey({ network, boundBy, authorizationNonce, payer, transaction, logIndex }) {
+ * Returns null when network, transaction or a valid logIndex is missing. */
+export function buildReplayKey({ network, transaction, logIndex } = {}) {
+  if (typeof network !== "string" || !network) return null;
+  if (typeof transaction !== "string" || !transaction) return null;
   const canonical = canonicalNetwork(network);
   // Known aliases ("base", "solana", "solana-mainnet", ...) collapse to their canonical
   // CAIP-2 id so the same payment yields the same key regardless of alias spelling.
   // Unknown/custom networks (e.g. a Solana Devnet CAIP-2) stay verbatim, case included.
   const keyNetwork = canonical ?? network;
-  const solana = (typeof network === "string" && network.startsWith("solana:")) ||
+  const solana = network.startsWith("solana:") ||
     (canonical !== null && canonical.startsWith("solana:"));
-  const norm = v => (solana ? v : typeof v === "string" ? v.toLowerCase() : v);
-  if (boundBy === "authorization" && authorizationNonce) {
-    if (!network) return null;
-    return `authorization:${keyNetwork}:${payer ? norm(payer) : ""}:${norm(authorizationNonce)}`;
-  }
+  const norm = v => (solana ? v : v.toLowerCase());
   const index = replayIndex(logIndex);
-  if (network && transaction && index !== null) {
-    return `tx:${keyNetwork}:${norm(transaction)}:${index}`;
-  }
-  return null;
+  if (index === null) return null;
+  return `tx:${keyNetwork}:${norm(transaction)}:${index}`;
 }
 
 /* ---------- core seller guard ---------- */
@@ -285,22 +366,52 @@ export function createX402SellerGuard(options = {}) {
   const replayStore = o.replayStore || createMemoryReplayStore();
   const verify = typeof o.verify === "function" ? o.verify : defaultVerifier(o);
 
-  // Only called with keys built by this SDK or normalized from stored rows.
+  // Synchronous read-only lookups used only to honour claims written by older SDKs.
+  // All live writers below perform exactly one atomic claim on the event key.
+  function storeHas(key) {
+    const hit = replayStore.has(key);
+    if (typeof hit !== "boolean") throw new Error("Expected synchronous has()");
+    return hit;
+  }
+
   function hasLegacyClaim(key) {
     if (!key.startsWith("tx:")) return false;
     const end = key.lastIndexOf(":") + 1;
     const hexKey = key.slice(0, end) + "0x" + Number(key.slice(end)).toString(16);
-    const hit = replayStore.has(hexKey);
-    if (typeof hit !== "boolean") throw new Error("Expected synchronous has()");
-    return hit;
+    return storeHas(hexKey);
   }
 
   const guard = async function guard(proofInput) {
     const proof = proofInput && typeof proofInput === "object" ? proofInput : {};
 
-    const authorizationNonce = typeof proof.authorizationNonce === "string" && proof.authorizationNonce
-      ? proof.authorizationNonce
-      : (typeof o.authorizationNonce === "string" && o.authorizationNonce ? o.authorizationNonce : null);
+    // Merchant-configured payment terms win: a caller-supplied nonce may never
+    // silently replace the configured authorizationNonce. Validate both values and
+    // reject an explicit conflict BEFORE any verification or replay-store interaction
+    // (0 verifier calls, 0 claims). A same-nonce difference in hex case is allowed.
+    const configuredNonce = o.authorizationNonce;
+    const fixedNonce = configuredNonce == null || configuredNonce === "" ? null : configuredNonce;
+    const suppliedNonce = proof.authorizationNonce;
+    if ((fixedNonce !== null && !isValidNonce(fixedNonce))
+        || (suppliedNonce != null && !isValidNonce(suppliedNonce))) {
+      return {
+        ok: false,
+        httpStatus: 402,
+        verdict: "rejected",
+        evidence: null,
+        reason: "Authorization nonce must be a 0x-prefixed 32-byte hex string.",
+      };
+    }
+    if (fixedNonce !== null && suppliedNonce != null
+        && fixedNonce.toLowerCase() !== suppliedNonce.toLowerCase()) {
+      return {
+        ok: false,
+        httpStatus: 402,
+        verdict: "rejected",
+        evidence: null,
+        reason: "Authorization nonce conflicts with configured payment terms.",
+      };
+    }
+    const authorizationNonce = fixedNonce ?? suppliedNonce ?? null;
     const input = {
       expected: { ...expected, ...(authorizationNonce ? { authorizationNonce } : {}) },
       ...(proof.transaction ? { transaction: proof.transaction } : {}),
@@ -336,8 +447,23 @@ export function createX402SellerGuard(options = {}) {
 
     const evidence = result.evidence || {};
     const payer = evidence.from ?? proof.payer ?? expected.payer ?? null;
-    const transaction = evidence.transaction ?? proof.transaction ?? null;
+    // The replay identity comes only from the verified result, never from caller
+    // input: the finalized transfer event's transaction and log index must exist.
+    // A malformed (non 32-byte, zero) EVM transaction identity fails closed before
+    // it can become a replay key; non-EVM ids keep their existing handling.
+    const transaction = evidence.transaction ?? null;
     const logIndex = evidence.logIndex ?? null;
+    const canonicalNet = canonicalNetwork(expected.network);
+    if ((canonicalNet === null ? /^eip155:/i.test(expected.network) : canonicalNet.startsWith("eip155:"))
+        && !isValidEvmTxHash(transaction)) {
+      return {
+        ok: false,
+        httpStatus: 503,
+        verdict: "unavailable",
+        evidence,
+        reason: "Settled transfer lacks the fields needed to build a replay key.",
+      };
+    }
     const boundBy = result.boundBy === "authorization" ? "authorization" : "tx";
     const nonce = boundBy === "authorization"
       ? (result.authorizationNonce || authorizationNonce)
@@ -345,9 +471,6 @@ export function createX402SellerGuard(options = {}) {
 
     const key = buildReplayKey({
       network: expected.network,
-      boundBy,
-      authorizationNonce: nonce,
-      payer,
       transaction,
       logIndex,
     });
@@ -361,14 +484,24 @@ export function createX402SellerGuard(options = {}) {
       };
     }
 
-    // Old SDKs emitted lowercase RPC hex. Read that retired namespace only.
-    // All live writers must use one atomic decimal claim, never two writes.
+    // Old SDKs emitted lowercase RPC hex tx keys and, for authorization-bound
+    // settlements, `authorization:` keys. Read those retired namespaces only.
+    // All live writers use one atomic decimal claim on the event key, never two writes.
     let claimed;
     try {
-      claimed = !hasLegacyClaim(key) && replayStore.claim(key, {
+      const legacyAuthorization = nonce
+        ? legacyAuthorizationReplayKey({ network: expected.network, payer, authorizationNonce: nonce })
+        : null;
+      const legacyClaim = hasLegacyClaim(key)
+        || (legacyAuthorization !== null && storeHas(legacyAuthorization));
+      claimed = !legacyClaim && replayStore.claim(key, {
         settledAt: new Date().toISOString(),
         transaction,
         network: expected.network,
+        boundBy,
+        logIndex: Number(key.slice(key.lastIndexOf(":") + 1)),
+        ...(payer ? { payer } : {}),
+        ...(nonce ? { authorizationNonce: nonce } : {}),
       }).claimed;
       if (typeof claimed !== "boolean") throw new Error("Expected synchronous claim()");
     } catch {

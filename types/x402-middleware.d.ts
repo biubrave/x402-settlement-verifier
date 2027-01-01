@@ -94,29 +94,49 @@ export interface HostedX402VerifierOptions {
 }
 
 /** Create a verifier backed by the hosted read-only endpoint. Non-200 / invalid JSON /
- * schema mismatch is always `{ verdict: "unavailable", reason }`, never `rejected`. */
+ * schema mismatch is always `{ verdict: "unavailable", reason }`, never `rejected`.
+ * A `settled` response is accepted only when it binds to the exact requested terms:
+ * matching `boundBy`, `evidence.transaction` equal to the requested (or decoded
+ * `paymentResponse`) transaction, matching top-level `transaction`/`network` when
+ * present, `evidence.to` = `payTo`, `evidence.amount` = `amount`, `evidence.from` =
+ * `payer` when requested (and mandatory for authorization-bound settlements), and a
+ * top-level `authorizationNonce` when present must match the requested nonce. Any
+ * mismatch or malformed field is returned as `{ verdict: "unavailable" }`. */
 export declare function createHostedX402Verifier(options?: HostedX402VerifierOptions): X402GuardVerifier;
 
 /* ---------- canonical replay key ---------- */
 
-/** Inputs to `buildReplayKey()`. */
+/** Inputs to `buildReplayKey()`. Only `network`, `transaction` and `logIndex`
+ * affect the key; the binding fields are accepted for call compatibility and
+ * ignored. */
 export interface ReplayKeyInput {
   network?: string | null;
-  /** `"authorization"`/`"tx"` or the settled result's `boundBy` value. */
+  /** Accepted for compatibility; never changes the key (the chain event is the
+   * single replay identity, whatever binding produced the verdict). */
   boundBy?: BoundBy | string | null;
+  /** Accepted for compatibility; never changes the key. */
   authorizationNonce?: string | null;
+  /** Accepted for compatibility; never changes the key. */
   payer?: string | null;
   transaction?: string | null;
   /** Nonnegative safe integer or decimal/0x text (up to 80 characters). */
   logIndex?: string | number | null;
 }
 
-/** Normalize the index of an existing tx key to decimal for migration.
- * Authorization keys pass through. Unknown keys need manual review. */
+/** Normalize a stored `tx:<network>:<transaction>:<hex|decimal>` key to the canonical
+ * event key `tx:<network>:<transaction>:<decimal logIndex>` for a reviewed migration:
+ * known network aliases (trimmed, lower-cased) collapse to their CAIP-2 id, EVM
+ * 32-byte hex transaction hashes are lower-cased, and hex indices become canonical
+ * decimal. Unknown/custom networks keep their spelling and case, non-EVM transaction
+ * ids keep their case. Legacy `authorization:` keys carry no chain-event identity and
+ * return `null` for manual review, as do unknown prefixes and non-canonical
+ * encodings — audit custom key schemes explicitly before migrating. */
 export declare function normalizeStoredReplayKey(key: string): string | null;
 
-/** Build the canonical replay key for a settled proof (`authorization:…` or `tx:…`),
- * or `null` when the settled result lacks the fields needed for a stable key. */
+/** Build the canonical replay key for a verified settled transfer event
+ * (`tx:<network>:<transaction>:<decimal logIndex>`, the single replay identity
+ * across binding modes), or `null` when `network`, `transaction` or a valid
+ * `logIndex` is missing. */
 export declare function buildReplayKey(input: ReplayKeyInput): string | null;
 
 /* ---------- core seller guard ---------- */
@@ -127,7 +147,10 @@ export interface SellerGuardOptions {
   payTo: string;
   amount: string;
   payer?: string;
-  /** Optional default EIP-3009 nonce when the proof omits one. */
+  /** Merchant-configured EIP-3009 nonce (0x-prefixed 32-byte hex). Validated up front
+   * and always used: a caller-supplied `proof.authorizationNonce` that differs from
+   * it (case-insensitively) is rejected with HTTP 402 `rejected` before verification
+   * or any replay claim. Same nonce in different hex case is accepted. */
   authorizationNonce?: string;
   /** Which verifier to use: `"local"` (default) or `"hosted"`. */
   mode?: "local" | "hosted";
