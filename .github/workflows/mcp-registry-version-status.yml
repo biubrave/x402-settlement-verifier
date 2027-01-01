@@ -1,0 +1,93 @@
+name: Update MCP Registry 0.1.0 Version Status (OIDC)
+
+# Isolated, single-version status workflow for io.github.biubrave/biu@0.1.0.
+# Zero repository secrets; uses GitHub OIDC. Supports only "deprecated" and
+# reversible "active" rollback for version 0.1.0. Does not publish or touch
+# versions 0.1.1 / 0.1.2.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Exact MCP Registry version (pinned to 0.1.0)"
+        type: choice
+        required: true
+        default: "0.1.0"
+        options:
+          - "0.1.0"
+      status:
+        description: "Target status (deprecated or active for rollback)"
+        type: choice
+        required: true
+        default: "deprecated"
+        options:
+          - "deprecated"
+          - "active"
+      confirm:
+        description: "Type exact confirmation token: io.github.biubrave/biu@0.1.0"
+        type: string
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  update-version-status:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify exact confirmation and pinned scope
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_STATUS: ${{ inputs.status }}
+          INPUT_CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$INPUT_VERSION" != "0.1.0" ]; then
+            echo "Refusing non-0.1.0 version: $INPUT_VERSION" >&2
+            exit 1
+          fi
+          if [ "$INPUT_STATUS" != "deprecated" ] && [ "$INPUT_STATUS" != "active" ]; then
+            echo "Refusing unsupported status: $INPUT_STATUS" >&2
+            exit 1
+          fi
+          if [ "$INPUT_CONFIRM" != "io.github.biubrave/biu@0.1.0" ]; then
+            echo "Confirmation token mismatch" >&2
+            exit 1
+          fi
+
+      - name: Install official mcp-publisher v1.8.43
+        run: |
+          curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.43/mcp-publisher_linux_amd64.tar.gz -o /tmp/mcp-publisher.tar.gz
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp
+          chmod +x /tmp/mcp-publisher
+          /tmp/mcp-publisher --version
+
+      - name: Authenticate via GitHub OIDC and update 0.1.0 status
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_STATUS: ${{ inputs.status }}
+        run: |
+          /tmp/mcp-publisher login github-oidc
+          /tmp/mcp-publisher status --status "$INPUT_STATUS" io.github.biubrave/biu "$INPUT_VERSION"
+
+      - name: Read back all three versions and assert 0.1.1 / 0.1.2 unchanged
+        env:
+          INPUT_STATUS: ${{ inputs.status }}
+        run: |
+          curl -fsS "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.biubrave%2Fbiu/versions" > /tmp/versions.json
+          node -e '
+            const fs = require("fs");
+            const want = process.env.INPUT_STATUS;
+            const data = JSON.parse(fs.readFileSync("/tmp/versions.json", "utf8"));
+            const byVer = new Map();
+            for (const entry of data.servers || []) {
+              const ver = entry.server?.version;
+              const meta = entry._meta?.["io.modelcontextprotocol.registry/official"] || {};
+              byVer.set(ver, { status: meta.status, isLatest: meta.isLatest, remotes: (entry.server?.remotes || []).map(r => r.url) });
+            }
+            console.log(JSON.stringify(Object.fromEntries(byVer), null, 2));
+            if (byVer.size !== 3) throw new Error("Expected 3 versions, got " + byVer.size);
+            if (byVer.get("0.1.0")?.status !== want) throw new Error("0.1.0 status mismatch: " + byVer.get("0.1.0")?.status);
+            if (byVer.get("0.1.1")?.status !== "active") throw new Error("0.1.1 not active");
+            if (byVer.get("0.1.2")?.status !== "active" || byVer.get("0.1.2")?.isLatest !== true) throw new Error("0.1.2 not active+latest");
+            console.log("VERIFIED: 0.1.0=" + want + ", 0.1.1=active, 0.1.2=active(isLatest)");
+          '
