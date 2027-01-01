@@ -87,7 +87,9 @@ This guard is read-only: it never holds keys, connects a wallet, or moves funds.
 
 ## Seller-Side Replay Guard (`./middleware`)
 
-The #1 seller-side x402 pain point is concurrency: two `/settle` requests for the same payment arriving at once, or a replayed transaction hash / EIP-3009 authorization nonce settling the same resource twice. This zero-dependency middleware verifies the settlement **and** atomically claims a canonical replay key immediately after a `settled` verdict, so a duplicate or concurrent submission answers `verdict: "replayed"` (HTTP `409`) instead of re-releasing the paid resource.
+The #1 seller-side x402 pain point is concurrency: two `/settle` requests for the same payment arriving at once, or a replayed transaction hash / EIP-3009 authorization nonce settling the same resource twice. This zero-dependency middleware verifies the settlement **and** atomically claims the verified finalized on-chain transfer event — `tx:<network>:<transaction>:<canonical decimal logIndex>` — immediately after a `settled` verdict, so a duplicate or concurrent submission answers `verdict: "replayed"` (HTTP `409`) instead of re-releasing the paid resource.
+
+The chain event is the single replay identity. An optional `authorizationNonce` is an **additional verification requirement** for that transfer, not a separate replay namespace: a shared store cannot claim the same event once `authorization`-bound and again amount-only in either direction. The key is built only from the verified result's `evidence.transaction` and `evidence.logIndex`, never from caller input; a settled result missing either, or with a malformed index, fails closed with HTTP `503` and claims nothing. Different log indices in the same transaction are separate events.
 
 ```js
 import { createX402SellerGuard } from "x402-settlement-verifier/middleware";
@@ -96,7 +98,7 @@ const guard = createX402SellerGuard({
   network: "eip155:8453",
   payTo: "0x…",             // your wallet from the 402 requirements
   amount: "1000",           // USDC atomic units the gate expects
-  authorizationNonce: "0x…", // optional EIP-3009 nonce to bind the replay key
+  authorizationNonce: "0x…", // optional EIP-3009 nonce: extra requirement, never a separate replay key
   // mode: "hosted"          // use POST https://api.usebiu.com/v1/x402/verify (default is the local two-node verifier)
 });
 
@@ -111,12 +113,14 @@ The core guard never marks `pending` / `unavailable` / `contradictory` / `reject
 
 ### Upgrading a replay store
 
-Transaction keys now end in a decimal log index. `"0x25"`, `"37"` and `37` identify the same event. Distinct indices identify separate events, without proving order binding or delivery. Use nonnegative safe integers through `9007199254740991` or decimal / `0x` strings up to 80 characters. Missing or invalid indices yield HTTP 503 on the transaction path. Authorization keys are unchanged.
+Replay keys identify the verified chain event: `tx:<network>:<transaction>:<logIndex>` with the log index in canonical decimal (`"0x25"`, `"37"` and `37` are the same event) and known network aliases normalized (`base` → `eip155:8453`). Distinct indices identify separate events, without proving order binding or delivery. Use nonnegative safe integers through `9007199254740991` or decimal / `0x` strings up to 80 characters. Missing or invalid indices yield HTTP 503. Authorization-bound settlements now claim the same event key as amount-only settlements.
 
-The in-memory store normalizes equivalent keys on claim, lookup and release. It loses claims on restart. For a shared or persistent store, the guard checks old lowercase unpadded hex keys via synchronous `has` and makes one atomic decimal `claim`. This assumes legacy writers have stopped.
+The in-memory store normalizes equivalent transaction keys on claim, lookup and release. It loses claims on restart. For a shared or persistent store, the guard performs synchronous read-only `has` checks for retired namespaces (old lowercase unpadded hex transaction indices, and `authorization:<network>:<payer>:<nonce>` claims written by SDK 0.5.4 / Python 0.1.3) and then makes one atomic decimal `claim` on the event key. It never writes two keys, and it assumes legacy writers have stopped.
 
-1. Pause claims across all writers and snapshot the live records. Run `normalizeStoredReplayKey(key)` from `x402-settlement-verifier/middleware` over a copy. Review unmapped keys and collisions before resuming, including any custom encodings.
-2. Preserve each active claim, its metadata and the latest expiry for equivalent keys. Keep non-expiring claims indefinitely. Verify all active records map to blocked events, including padded and mixed-case indices.
+Legacy `authorization:` keys cannot be mapped to a chain event on their own: `normalizeStoredReplayKey()` returns `null` for them, as for any unknown format. The guard still blocks an authorization-bound proof whose retired `authorization:` key exists, but a amount-only request carries no nonce with which to look that key up, so operators must reconcile these records before cutover.
+
+1. Pause claims across all writers and snapshot the live records. Run `normalizeStoredReplayKey(key)` from `x402-settlement-verifier/middleware` over a copy. Review unmapped keys (`null`) and collisions before resuming, including every legacy `authorization:` key and any custom encodings.
+2. Preserve each active claim, its metadata and the latest expiry for equivalent keys. Map each legacy `authorization:` claim to its settled event (`tx:<network>:<transaction>:<decimal logIndex>`) from your order records and store that event claim with at least the same expiry; if it cannot be mapped, keep it until expiry and do not resume event-key writes for that authorization — never delete it to free an event. Keep non-expiring claims indefinitely. Verify all active records map to blocked events, including padded and mixed-case indices.
 3. Switch all writers together using a unique constraint or atomic insert. Keep the old data for audit. Before rollback, reconcile claims made since cutover. Restoring an older snapshot alone could allow a second delivery.
 
 ### Express

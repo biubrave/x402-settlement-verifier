@@ -5,11 +5,14 @@ x402 verifier (``src/x402-middleware.mjs``).  Solves the #1 seller-side x402 pai
 point: concurrent ``/settle`` requests for the same payment, or a replayed
 transaction hash / EIP-3009 authorization nonce settling the same resource twice.
 
-A canonical replay key is claimed atomically immediately after a ``settled``
-verdict, so a duplicate or concurrent re-submission answers
-``verdict == "replayed"`` (HTTP 409) instead of re-releasing the paid resource.
-A ``pending`` / ``unavailable`` / ``contradictory`` / ``rejected`` verdict never
-consumes a key, so a later retry may still settle.
+A canonical replay key is the verified finalized on-chain transfer event
+(``network`` + ``transaction`` + canonical decimal ``logIndex``), never the binding
+mode, and is claimed atomically immediately after a ``settled`` verdict, so a
+duplicate or concurrent re-submission answers ``verdict == "replayed"`` (HTTP 409)
+instead of re-releasing the paid resource.  An ``authorizationNonce`` is an extra
+verification requirement, not a separate replay namespace.  A ``pending`` /
+``unavailable`` / ``contradictory`` / ``rejected`` verdict never consumes a key, so
+a later retry may still settle.
 
 The guard holds no keys and moves no funds.  It verifies a settlement with
 :func:`biu_x402.client.biu_verify_payment` (or a custom verifier you supply),
@@ -120,11 +123,17 @@ def _replay_index(value: Any) -> Optional[int]:
 
 
 def normalize_stored_replay_key(key: str) -> Optional[str]:
-    """Normalize a stored tx index for migration, returning None for manual review."""
+    """Normalize a stored transaction-event key for a reviewed migration.
+
+    ``tx:<network>:<tx>:<hex|decimal>`` maps to the canonical decimal
+    ``tx:<network>:<tx>:<logIndex>``.  Legacy
+    ``authorization:<network>:<payer>:<nonce>`` keys carry no transaction or log
+    index and cannot be mapped to a chain event, so they return ``None`` for manual
+    review (map them through order records before cutover; never delete them to
+    free an event).  Unknown keys also return ``None``.
+    """
     if not isinstance(key, str):
         return None
-    if key.startswith("authorization:"):
-        return key
     if not key.startswith("tx:"):
         return None
     parts = key[3:].rsplit(":", 2)
@@ -134,27 +143,17 @@ def normalize_stored_replay_key(key: str) -> Optional[str]:
     return f"tx:{parts[0]}:{parts[1]}:{index}" if index is not None else None
 
 
-def build_replay_key(*, network: Optional[str], boundBy: Optional[str] = None,
-                     authorizationNonce: Optional[str] = None,
-                     payer: Optional[str] = None, transaction: Optional[str] = None,
-                     logIndex: Optional[Any] = None) -> Optional[str]:
-    """Build the canonical replay key for a settled proof:
+def _legacy_authorization_key(*, network: Any, payer: Any,
+                              authorization_nonce: Any) -> Optional[str]:
+    """Rebuild the retired ``authorization:<network>:<payer>:<nonce>`` key.
 
-    * ``authorization:<network>:<payer>:<nonce>`` when bound by an EIP-3009
-      authorization nonce, otherwise
-    * ``tx:<network>:<txHash>:<logIndex>``.
-
-    Known network aliases ("base", "solana", "solana-mainnet", ...) canonicalize
-    to their CAIP-2 id so the same payment yields one key however the network was
-    spelled; unknown networks keep their string verbatim.  EVM hashes/addresses
-    are lower-cased; Solana values keep their case.
-    Returns None when the settled result lacks the fields needed for a stable key.
+    Early published SDKs stored authorization-bound claims under that namespace.
+    It has no chain-event identity, so it is never written again; it is only read
+    so an existing claim keeps blocking the same authorization proof.
     """
+    if not network or not authorization_nonce:
+        return None
     canonical = _canonical_network(network)
-    # Known aliases ("base", "solana", "solana-mainnet", ...) collapse to their
-    # canonical CAIP-2 id so the same payment yields the same key regardless of
-    # alias spelling. Unknown/custom networks (e.g. a Solana Devnet CAIP-2) stay
-    # verbatim, case included.
     key_network = canonical if canonical is not None else network
     solana = (isinstance(network, str) and network.startswith("solana:")) or (
         canonical is not None and canonical.startswith("solana:")
@@ -165,14 +164,52 @@ def build_replay_key(*, network: Optional[str], boundBy: Optional[str] = None,
             return v
         return v.lower() if isinstance(v, str) else v
 
-    if boundBy == "authorization" and authorizationNonce:
-        if not network:
-            return None
-        return f"authorization:{key_network}:{norm(payer) or ''}:{norm(authorizationNonce)}"
+    return f"authorization:{key_network}:{norm(payer) or ''}:{norm(authorization_nonce)}"
+
+
+def build_replay_key(*, network: Optional[str], boundBy: Optional[str] = None,
+                     authorizationNonce: Optional[str] = None,
+                     payer: Optional[str] = None, transaction: Optional[str] = None,
+                     logIndex: Optional[Any] = None) -> Optional[str]:
+    """Build the canonical replay key for a verified settled transfer event:
+    ``tx:<network>:<transaction>:<logIndex>``.
+
+    The finalized on-chain transfer (network + transaction + canonical decimal log
+    index) is the single durable identity of a settlement, whatever verification
+    rule produced the verdict.  ``boundBy``, ``authorizationNonce`` and ``payer``
+    are accepted for backwards call compatibility but never change the key: an
+    EIP-3009 authorization is an extra verification requirement, not a separate
+    replay namespace.
+
+    Known network aliases ("base", "solana", "solana-mainnet", ...) canonicalize
+    to their CAIP-2 id so the same payment yields one key however the network was
+    spelled; unknown networks keep their string verbatim.  EVM hashes/addresses
+    are lower-cased; Solana values keep their case.
+    Returns None when network, transaction or a valid logIndex is missing.
+    """
+    if not isinstance(network, str) or not network:
+        return None
+    if not isinstance(transaction, str) or not transaction:
+        return None
+    canonical = _canonical_network(network)
+    # Known aliases ("base", "solana", "solana-mainnet", ...) collapse to their
+    # canonical CAIP-2 id so the same payment yields the same key regardless of
+    # alias spelling. Unknown/custom networks (e.g. a Solana Devnet CAIP-2) stay
+    # verbatim, case included.
+    key_network = canonical if canonical is not None else network
+    solana = network.startswith("solana:") or (
+        canonical is not None and canonical.startswith("solana:")
+    )
+
+    def norm(v: Any) -> Any:
+        if solana:
+            return v
+        return v.lower() if isinstance(v, str) else v
+
     index = _replay_index(logIndex)
-    if network and transaction and index is not None:
-        return f"tx:{key_network}:{norm(transaction)}:{index}"
-    return None
+    if index is None:
+        return None
+    return f"tx:{key_network}:{norm(transaction)}:{index}"
 
 
 def decode_payment_response_proof(raw: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -337,14 +374,16 @@ class X402SellerGuard:
         if not isinstance(evidence, dict):
             evidence = {}
         payer = evidence.get("from") or proof.get("payer") or self._payer or None
-        transaction = evidence.get("transaction") or proof.get("transaction") or None
+        # The replay identity comes only from the verified result, never from
+        # caller input: the finalized transfer event's transaction and log index
+        # must exist.
+        transaction = evidence.get("transaction") or None
         log_index = evidence.get("logIndex")
         bound_by = "authorization" if result.get("boundBy") == "authorization" else "tx"
         nonce = (result.get("authorizationNonce") or authorization_nonce) if bound_by == "authorization" else None
 
         key = build_replay_key(
-            network=self.network, boundBy=bound_by, authorizationNonce=nonce,
-            payer=payer, transaction=transaction, logIndex=log_index,
+            network=self.network, transaction=transaction, logIndex=log_index,
         )
         if not key:
             return {
@@ -353,18 +392,36 @@ class X402SellerGuard:
                 "reason": "Settled transfer lacks the fields needed to build a replay key.",
             }
 
-        # Read retired RPC hex keys. All live writers must atomically claim decimal.
-        try:
-            legacy = False
+        # Synchronous read-only lookups only honour claims written by older SDKs.
+        # All live writers below perform exactly one atomic claim on the event key.
+        def store_has(k: str) -> bool:
+            hit = self.store.has(k)
+            if not isinstance(hit, bool):
+                raise TypeError("Expected synchronous has()")
+            return hit
+
+        def legacy_claim_present() -> bool:
             if key.startswith("tx:"):
                 prefix, index = key.rsplit(":", 1)
-                legacy = self.store.has(f"{prefix}:{int(index):#x}")
-                if not isinstance(legacy, bool):
-                    raise TypeError("Expected synchronous has()")
-            claimed = not legacy and self.store.claim(key, {
+                if store_has(f"{prefix}:{int(index):#x}"):
+                    return True
+            if nonce:
+                legacy_auth = _legacy_authorization_key(
+                    network=self.network, payer=payer, authorization_nonce=nonce)
+                if legacy_auth is not None and store_has(legacy_auth):
+                    return True
+            return False
+
+        # All live writers atomically claim the decimal event key.
+        try:
+            claimed = not legacy_claim_present() and self.store.claim(key, {
                 "settledAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "transaction": transaction,
                 "network": self.network,
+                "boundBy": bound_by,
+                "logIndex": int(key.rsplit(":", 1)[1]),
+                **({"payer": payer} if payer else {}),
+                **({"authorizationNonce": nonce} if nonce else {}),
             })["claimed"]
             if not isinstance(claimed, bool):
                 raise TypeError("Expected synchronous claim()")

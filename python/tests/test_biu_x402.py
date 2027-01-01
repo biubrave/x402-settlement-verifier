@@ -592,8 +592,9 @@ class TestReplayStore(unittest.TestCase):
 
     def test_normalize_stored_replay_key(self):
         prefix = "tx:solana:DevNet:AbCd:"
-        auth = "authorization:eip155:8453:abc:0x25"
-        self.assertEqual(normalize_stored_replay_key(auth), auth)
+        # Retired authorization-namespace keys cannot map to a chain event: they
+        # must return None so operators pause writers and reconcile before resuming.
+        self.assertIsNone(normalize_stored_replay_key("authorization:eip155:8453:abc:0x25"))
         for bad in ["custom", "tx::abc:1", "tx:base::1", "tx:base:abc:0x", "tx:base:abc:-1"]:
             self.assertIsNone(normalize_stored_replay_key(bad))
         self.assertEqual(normalize_stored_replay_key(prefix + "0X0025"), prefix + "37")
@@ -715,6 +716,28 @@ class TestSellerGuard(unittest.TestCase):
         self.assertEqual(r["http_status"], 402)
         self.assertEqual(r["verdict"], "rejected")
 
+    def test_non_settled_verdicts_never_consume_cross_binding_slot(self):
+        tx = "0x" + "22" * 32
+        nonce = "0x" + "ab" * 32
+        for verdict, status in (("pending", 503), ("unavailable", 503),
+                                ("contradictory", 503), ("rejected", 402)):
+            store = MemoryReplayStore()
+            guard = X402SellerGuard(
+                "eip155:8453", PAY_TO, "1000", authorizationNonce=nonce,
+                replay_store=store,
+                verify=lambda inp, _v=verdict: {"verdict": _v, "reason": "not settled"})
+            result = guard({"transaction": tx})
+            self.assertEqual(result["verdict"], verdict)
+            self.assertEqual(result["http_status"], status)
+            self.assertEqual(len(store), 0)
+            # The event key is still free for a later settled proof in either mode.
+            ok = X402SellerGuard(
+                "eip155:8453", PAY_TO, "1000", authorizationNonce=nonce,
+                replay_store=store,
+                verify=lambda inp: self._settled_bound(
+                    bound_by="authorization", tx=tx, log_index="0x1", nonce=nonce))
+            self.assertEqual(ok({"transaction": tx})["http_status"], 200, verdict)
+
     def test_verifier_exception_gives_unavailable(self):
         def verify(inp):
             raise RuntimeError("rpc down")
@@ -724,19 +747,23 @@ class TestSellerGuard(unittest.TestCase):
         self.assertEqual(r["http_status"], 503)
 
     def test_authorization_replay_key(self):
+        # An EIP-3009 authorization is a verification requirement, not a separate
+        # replay namespace: the claim is the finalized transfer event.
+        nonce = "0x" + "ab" * 32
         verifier = lambda inp: {
             "verdict": "settled", "boundBy": "authorization",
-            "authorizationNonce": "0x" + "ab" * 32,
-            "evidence": {"from": PAY_TO, "transaction": "0x" + "33" * 32},
+            "authorizationNonce": nonce,
+            "evidence": {"from": PAY_TO, "transaction": "0x" + "33" * 32,
+                         "logIndex": "0x2"},
         }
         g = X402SellerGuard("eip155:8453", PAY_TO, "1000", verify=verifier)
         r = g.guard({})
         self.assertTrue(r["ok"])
         self.assertEqual(r["boundBy"], "authorization")
         expected = build_replay_key(
-            network="eip155:8453", boundBy="authorization",
-            authorizationNonce="0x" + "ab" * 32, payer=PAY_TO)
+            network="eip155:8453", transaction="0x" + "33" * 32, logIndex="0x2")
         self.assertEqual(r["key"], expected)
+        self.assertTrue(expected.startswith("tx:"))
 
     def test_requires_terms(self):
         with self.assertRaises(ValueError):
@@ -747,10 +774,13 @@ class TestSellerGuard(unittest.TestCase):
             build_replay_key(network="eip155:8453", boundBy="tx",
                              transaction="0xAA", logIndex=2),
             "tx:eip155:8453:0xaa:2")
+        # boundBy / authorizationNonce / payer are accepted for compatibility but
+        # never change the key: the binding is not a separate replay namespace.
         self.assertEqual(
             build_replay_key(network="eip155:8453", boundBy="authorization",
-                             authorizationNonce="0xAB", payer="0xCC"),
-            "authorization:eip155:8453:0xcc:0xab")
+                             authorizationNonce="0xAB", payer="0xCC",
+                             transaction="0xAA", logIndex=2),
+            "tx:eip155:8453:0xaa:2")
         self.assertIsNone(build_replay_key(network="eip155:8453", boundBy="tx"))
 
     def test_canonical_log_index(self):
@@ -815,11 +845,13 @@ class TestSellerGuard(unittest.TestCase):
         self.assertEqual(tx_base, tx_canon)
         self.assertEqual(tx_base, "tx:eip155:8453:0xaa:2")
         auth_base = build_replay_key(network="base", boundBy="authorization",
-                                     authorizationNonce="0xAB", payer="0xCC")
+                                     authorizationNonce="0xAB", payer="0xCC",
+                                     transaction="0xAA", logIndex=2)
         auth_canon = build_replay_key(network="eip155:8453", boundBy="authorization",
-                                      authorizationNonce="0xAB", payer="0xCC")
+                                      authorizationNonce="0xAB", payer="0xCC",
+                                      transaction="0xAA", logIndex=2)
         self.assertEqual(auth_base, auth_canon)
-        self.assertEqual(auth_base, "authorization:eip155:8453:0xcc:0xab")
+        self.assertEqual(auth_base, "tx:eip155:8453:0xaa:2")
 
     def test_replay_key_solana_aliases_match_and_preserve_base58_case(self):
         sol_tx = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb"
@@ -834,10 +866,11 @@ class TestSellerGuard(unittest.TestCase):
         self.assertEqual(tx_keys[1], tx_keys[2])
         auth_keys = [
             build_replay_key(network=net, boundBy="authorization",
-                             authorizationNonce=sol_nonce, payer=sol_tx)
+                             authorizationNonce=sol_nonce, payer=sol_tx,
+                             transaction=sol_tx, logIndex=3)
             for net in nets
         ]
-        self.assertEqual(auth_keys[0], "authorization:" + SOLANA_NETWORK + ":" + sol_tx + ":" + sol_nonce)
+        self.assertEqual(auth_keys[0], "tx:" + SOLANA_NETWORK + ":" + sol_tx + ":3")
         self.assertEqual(auth_keys[0], auth_keys[1])
         self.assertEqual(auth_keys[1], auth_keys[2])
 
@@ -873,6 +906,171 @@ class TestSellerGuard(unittest.TestCase):
                                           transaction=tx, logIndex=0), expected)
         self.assertEqual(build_replay_key(network="base", boundBy="tx",
                                           transaction=tx, logIndex="0"), expected)
+
+    # -- cross-binding replay guard (shared store, one chain-event identity) ----
+
+    def _settled_bound(self, *, bound_by, tx, log_index, nonce=None):
+        result = {
+            "verdict": "settled", "boundBy": bound_by,
+            "evidence": {"transaction": tx, "from": PAY_TO, "to": PAY_TO,
+                         "amount": "1000", "logIndex": log_index},
+        }
+        if bound_by == "authorization":
+            result["authorizationNonce"] = nonce
+        return result
+
+    def test_cross_binding_replay_blocked_both_directions(self):
+        for direction in ("auth_first", "amount_first"):
+            store = MemoryReplayStore()
+            tx = "0x" + "ee" * 32
+            auth_guard = X402SellerGuard(
+                "eip155:8453", PAY_TO, "1000", authorizationNonce="0x" + "ab" * 32,
+                replay_store=store,
+                verify=lambda inp, _tx=tx: self._settled_bound(
+                    bound_by="authorization", tx=_tx, log_index="0x1",
+                    nonce="0x" + "ab" * 32))
+            amount_guard = X402SellerGuard(
+                "eip155:8453", PAY_TO, "1000", replay_store=store,
+                verify=lambda inp, _tx=tx: self._settled_bound(
+                    bound_by="tx", tx=_tx, log_index="0x1"))
+            if direction == "auth_first":
+                first, second = auth_guard({"transaction": tx}), amount_guard({"transaction": tx})
+            else:
+                first, second = amount_guard({"transaction": tx}), auth_guard({"transaction": tx})
+            self.assertEqual(first["http_status"], 200, direction)
+            self.assertEqual(second["http_status"], 409, direction)
+            self.assertEqual(second["verdict"], "replayed", direction)
+            self.assertEqual(second["key"], f"tx:eip155:8453:{tx}:1", direction)
+            self.assertEqual(len(store), 1, direction)
+
+    def test_concurrent_cross_binding_contention_claims_exactly_once(self):
+        store = MemoryReplayStore()
+        tx = "0x" + "ff" * 32
+        nonce = "0x" + "ab" * 32
+        barrier = threading.Barrier(16)
+
+        def worker(mode):
+            if mode == "authorization":
+                guard = X402SellerGuard(
+                    "eip155:8453", PAY_TO, "1000", authorizationNonce=nonce,
+                    replay_store=store,
+                    verify=lambda inp: self._settled_bound(
+                        bound_by="authorization", tx=tx, log_index="0x1", nonce=nonce))
+            else:
+                guard = X402SellerGuard(
+                    "eip155:8453", PAY_TO, "1000", replay_store=store,
+                    verify=lambda inp: self._settled_bound(
+                        bound_by="tx", tx=tx, log_index="0x1"))
+            barrier.wait(timeout=5)
+            return guard({"transaction": tx})
+
+        modes = ["authorization", "tx"] * 8
+        threads = [threading.Thread(target=lambda m=m: results.append(worker(m)))
+                   for m in modes]
+        results = []
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        statuses = sorted(r["http_status"] for r in results)
+        self.assertEqual(statuses, [200] + [409] * 15)
+        self.assertEqual(len(store), 1)
+        self.assertEqual({r["key"] for r in results}, {f"tx:eip155:8453:{tx}:1"})
+
+    def test_malformed_log_index_on_authorization_result_fails_closed(self):
+        for index in [None, "", "0x", "0xg", "-1", "1e2", 2**53, 1.5]:
+            store = MemoryReplayStore()
+            nonce = "0x" + "ab" * 32
+            guard = X402SellerGuard(
+                "eip155:8453", PAY_TO, "1000", authorizationNonce=nonce,
+                replay_store=store,
+                verify=lambda inp, _i=index: self._settled_bound(
+                    bound_by="authorization", tx="0x" + "cc" * 32,
+                    log_index=_i, nonce=nonce))
+            result = guard({"transaction": "0x" + "cc" * 32})
+            self.assertEqual(result["http_status"], 503, index)
+            self.assertEqual(result["verdict"], "unavailable", index)
+            self.assertEqual(len(store), 0, index)
+
+    def test_replay_identity_comes_from_verified_evidence_not_caller_input(self):
+        store = MemoryReplayStore()
+        # The settled result carries no transaction; the proof's hash must not be
+        # used to synthesize an event identity.
+        verifier = lambda inp: {
+            "verdict": "settled", "boundBy": "tx",
+            "evidence": {"from": PAY_TO, "to": PAY_TO, "amount": "1000",
+                         "logIndex": "0x2"},
+        }
+        guard = X402SellerGuard("eip155:8453", PAY_TO, "1000",
+                                replay_store=store, verify=verifier)
+        result = guard.guard({"transaction": "0x" + "11" * 32})
+        self.assertEqual(result["http_status"], 503)
+        self.assertEqual(result["verdict"], "unavailable")
+        self.assertEqual(len(store), 0)
+
+    def test_different_log_indices_in_same_transaction_are_independent(self):
+        store = MemoryReplayStore()
+        tx = "0x" + "44" * 32
+
+        def make(log_index):
+            return X402SellerGuard(
+                "eip155:8453", PAY_TO, "1000", replay_store=store,
+                verify=lambda inp, _i=log_index: self._settled_bound(
+                    bound_by="tx", tx=tx, log_index=_i))
+
+        first = make(45).guard({"transaction": tx})
+        second = make(46).guard({"transaction": tx})
+        self.assertEqual(first["http_status"], 200)
+        self.assertEqual(second["http_status"], 200)
+        self.assertNotEqual(first["key"], second["key"])
+        self.assertEqual(first["key"], f"tx:eip155:8453:{tx}:45")
+        self.assertEqual(second["key"], f"tx:eip155:8453:{tx}:46")
+        self.assertEqual(len(store), 2)
+        # Any encoding of either index still replays its own event.
+        self.assertEqual(make("0x2d").guard({"transaction": tx})["http_status"], 409)
+        self.assertEqual(make("0x2E").guard({"transaction": tx})["http_status"], 409)
+        self.assertEqual(make("0045").guard({"transaction": tx})["http_status"], 409)
+        self.assertEqual(make("46").guard({"transaction": tx})["http_status"], 409)
+
+    def test_legacy_authorization_key_still_blocks_its_nonce_proof(self):
+        store = MemoryReplayStore()
+        tx = "0x" + "bb" * 32
+        nonce = "0x" + "ab" * 32
+        # A claim written by an older SDK under the retired authorization namespace.
+        legacy_key = ":".join(("authorization", "eip155:8453", PAY_TO, nonce))
+        store.claim(legacy_key, {"legacy": True})
+        guard = X402SellerGuard(
+            "eip155:8453", PAY_TO, "1000", authorizationNonce=nonce,
+            replay_store=store,
+            verify=lambda inp: self._settled_bound(
+                bound_by="authorization", tx=tx, log_index="0x1", nonce=nonce))
+        result = guard({"transaction": tx})
+        self.assertEqual(result["http_status"], 409)
+        self.assertEqual(result["verdict"], "replayed")
+        # No second write happened on the event namespace.
+        self.assertFalse(store.has(":".join(("tx", "eip155:8453", tx, "1"))))
+        self.assertEqual(len(store), 1)
+
+    def test_legacy_authorization_key_matches_alias_and_case_insensitive_payer(self):
+        store = MemoryReplayStore()
+        tx = "0x" + "bb" * 32
+        upper_payer = "0x" + "AA" * 20
+        upper_nonce = "0x" + "AB" * 32
+        # An old claim stored under the "base" alias with upper-case payer/nonce
+        # must still block a guard configured with the canonical id.
+        legacy_key = ":".join((
+            "authorization", "eip155:8453", upper_payer.lower(), upper_nonce.lower()))
+        store.claim(legacy_key, {"legacy": True})
+        guard = X402SellerGuard(
+            "base", PAY_TO, "1000", authorizationNonce=upper_nonce,
+            replay_store=store,
+            verify=lambda inp: {
+                "verdict": "settled", "boundBy": "authorization",
+                "authorizationNonce": upper_nonce,
+                "evidence": {"transaction": tx, "from": upper_payer,
+                             "to": PAY_TO, "amount": "1000", "logIndex": "0x1"},
+            })
+        self.assertEqual(guard({"transaction": tx})["http_status"], 409)
 
 
 class TestDecodeProof(unittest.TestCase):

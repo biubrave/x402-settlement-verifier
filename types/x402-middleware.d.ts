@@ -99,24 +99,32 @@ export declare function createHostedX402Verifier(options?: HostedX402VerifierOpt
 
 /* ---------- canonical replay key ---------- */
 
-/** Inputs to `buildReplayKey()`. */
+/** Inputs to `buildReplayKey()`. Only `network`, `transaction` and `logIndex`
+ * affect the key; the binding fields are accepted for call compatibility and
+ * ignored. */
 export interface ReplayKeyInput {
   network?: string | null;
-  /** `"authorization"`/`"tx"` or the settled result's `boundBy` value. */
+  /** Accepted for compatibility; never changes the key (the chain event is the
+   * single replay identity, whatever binding produced the verdict). */
   boundBy?: BoundBy | string | null;
+  /** Accepted for compatibility; never changes the key. */
   authorizationNonce?: string | null;
+  /** Accepted for compatibility; never changes the key. */
   payer?: string | null;
   transaction?: string | null;
   /** Nonnegative safe integer or decimal/0x text (up to 80 characters). */
   logIndex?: string | number | null;
 }
 
-/** Normalize the index of an existing tx key to decimal for migration.
- * Authorization keys pass through. Unknown keys need manual review. */
+/** Normalize the index of an existing transaction-event key to decimal for migration.
+ * Legacy `authorization:` keys carry no chain-event identity and return `null` for
+ * manual review, as do unknown keys. */
 export declare function normalizeStoredReplayKey(key: string): string | null;
 
-/** Build the canonical replay key for a settled proof (`authorization:…` or `tx:…`),
- * or `null` when the settled result lacks the fields needed for a stable key. */
+/** Build the canonical replay key for a verified settled transfer event
+ * (`tx:<network>:<transaction>:<decimal logIndex>`, the single replay identity
+ * across binding modes), or `null` when `network`, `transaction` or a valid
+ * `logIndex` is missing. */
 export declare function buildReplayKey(input: ReplayKeyInput): string | null;
 
 /* ---------- core seller guard ---------- */

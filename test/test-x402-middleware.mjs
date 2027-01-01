@@ -57,14 +57,20 @@ function settledByAmount(overrides = {}) {
 
 /* ---------- buildReplayKey ---------- */
 
-test("buildReplayKey: authorization branch lower-cases EVM fields", () => {
-  const key = buildReplayKey({
+test("buildReplayKey: authorization binding does not change the chain-event key", () => {
+  // An EIP-3009 authorization is a verification requirement, never a separate
+  // replay namespace: the same finalized transfer claims once whatever binds it.
+  const withAuthorization = buildReplayKey({
     network: NETWORK,
     boundBy: "authorization",
     authorizationNonce: NONCE.toUpperCase().replace("0X", "0x"),
     payer: PAYER.toUpperCase().replace("0X", "0x"),
+    transaction: TX,
+    logIndex: "0x1",
   });
-  assert.equal(key, `authorization:${NETWORK}:${PAYER}:${NONCE}`);
+  assert.equal(withAuthorization, `tx:${NETWORK}:${TX}:1`);
+  const amountOnly = buildReplayKey({ network: NETWORK, transaction: TX, logIndex: "0x1" });
+  assert.equal(amountOnly, withAuthorization);
 });
 
 test("buildReplayKey: tx branch uses transaction + logIndex", () => {
@@ -81,33 +87,44 @@ test("buildReplayKey: Solana preserves case", () => {
 
 /* Network aliases canonicalize to one replay key, so the same payment never
  * escapes the guard by re-spelling the network (Hark P3). */
-test("buildReplayKey: base alias and canonical Base id give the same key (tx + authorization)", () => {
-  const txBase = buildReplayKey({ network: "base", boundBy: "amount-only", transaction: TX, logIndex: "0x2" });
-  const txCanonical = buildReplayKey({ network: NETWORK, boundBy: "amount-only", transaction: TX, logIndex: "0x2" });
+test("buildReplayKey: base alias and canonical Base id give the same key", () => {
+  const txBase = buildReplayKey({ network: "base", transaction: TX, logIndex: "0x2" });
+  const txCanonical = buildReplayKey({ network: NETWORK, transaction: TX, logIndex: "0x2" });
   assert.equal(txBase, txCanonical);
   assert.equal(txBase, `tx:${NETWORK}:${TX}:2`);
 
-  const authBase = buildReplayKey({ network: "base", boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER });
-  const authCanonical = buildReplayKey({ network: NETWORK, boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER });
+  // The same holds for authorization-bound results: the binding never changes
+  // the event key.
+  const authBase = buildReplayKey({
+    network: "base", boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER,
+    transaction: TX, logIndex: "0x2",
+  });
+  const authCanonical = buildReplayKey({
+    network: NETWORK, boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER,
+    transaction: TX, logIndex: "0x2",
+  });
   assert.equal(authBase, authCanonical);
-  assert.equal(authBase, `authorization:${NETWORK}:${PAYER}:${NONCE}`);
+  assert.equal(authBase, `tx:${NETWORK}:${TX}:2`);
 });
 
 test("buildReplayKey: solana / solana-mainnet / Solana CAIP-2 give the same key, Base58 case preserved", () => {
   const SOL = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
   const solTx = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnb";
   const keys = ["solana", "solana-mainnet", SOL].map(network =>
-    buildReplayKey({ network, boundBy: "amount-only", transaction: solTx, logIndex: "3" }));
+    buildReplayKey({ network, transaction: solTx, logIndex: "3" }));
   assert.equal(keys[0], `tx:${SOL}:${solTx}:3`);
   assert.equal(keys[0], keys[1]);
   assert.equal(keys[1], keys[2]);
 
+  // Authorization-bound results canonicalize the same way (Base58 case preserved).
   const authKeys = ["solana", "solana-mainnet", SOL].map(network =>
-    buildReplayKey({ network, boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER }));
+    buildReplayKey({
+      network, boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER,
+      transaction: solTx, logIndex: "3",
+    }));
   assert.equal(authKeys[0], authKeys[1]);
   assert.equal(authKeys[1], authKeys[2]);
-  // Base58 authorization nonce/payer keep their case on Solana.
-  assert.equal(authKeys[0], `authorization:${SOL}:${PAYER}:${NONCE}`);
+  assert.equal(authKeys[0], `tx:${SOL}:${solTx}:3`);
 });
 
 test("buildReplayKey: unknown custom network stays verbatim with Base58 case preserved", () => {
@@ -118,15 +135,19 @@ test("buildReplayKey: unknown custom network stays verbatim with Base58 case pre
   assert.ok(key.includes(solTx), "unknown-network Base58 transaction must not be lower-cased");
 });
 
-test("buildReplayKey: returns null when settled result lacks fields", () => {
-  assert.equal(buildReplayKey({ network: NETWORK, boundBy: "amount-only", transaction: TX, logIndex: null }), null);
-  assert.equal(buildReplayKey({ network: NETWORK, boundBy: "authorization", authorizationNonce: null, payer: PAYER }), null);
-  assert.equal(buildReplayKey({ network: null, boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER }), null);
-  // Empty / undefined network never yields a key in either branch.
-  assert.equal(buildReplayKey({ network: "", boundBy: "amount-only", transaction: TX, logIndex: "1" }), null);
-  assert.equal(buildReplayKey({ network: "", boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER }), null);
-  assert.equal(buildReplayKey({ network: undefined, boundBy: "amount-only", transaction: TX, logIndex: "1" }), null);
-  assert.equal(buildReplayKey({ network: null, boundBy: "amount-only", transaction: TX, logIndex: "1" }), null);
+test("buildReplayKey: returns null when the settled event lacks fields", () => {
+  assert.equal(buildReplayKey({ network: NETWORK, transaction: TX, logIndex: null }), null);
+  assert.equal(buildReplayKey({ network: NETWORK, transaction: TX }), null);
+  assert.equal(buildReplayKey({ network: NETWORK, logIndex: "1" }), null);
+  // Empty / undefined network or transaction never yields a key.
+  assert.equal(buildReplayKey({ network: "", transaction: TX, logIndex: "1" }), null);
+  assert.equal(buildReplayKey({ network: undefined, transaction: TX, logIndex: "1" }), null);
+  assert.equal(buildReplayKey({ network: null, transaction: TX, logIndex: "1" }), null);
+  // A missing transaction is fatal regardless of any nonce the caller supplied.
+  assert.equal(
+    buildReplayKey({ network: NETWORK, boundBy: "authorization", authorizationNonce: NONCE, payer: PAYER, logIndex: "1" }),
+    null
+  );
 });
 
 test("buildReplayKey: mixed/uppercase aliases stay verbatim (no silent case folding)", () => {
@@ -168,11 +189,13 @@ test("invalid tx indices fail closed and never consume a key", async () => {
   }
 });
 
-test("stored tx migration preserves the prefix, authorization and one claim per event", () => {
+test("stored tx migration preserves the prefix and one claim per event; legacy authorization keys need manual review", () => {
   const prefix = "tx:solana:DevNet:AbCd:";
+  // Retired authorization-namespace keys cannot map to a chain event: they must
+  // return null so operators pause writers and reconcile before resuming.
   const auth = "authorization:eip155:8453:abc:0x25";
-  assert.equal(normalizeStoredReplayKey(auth), auth);
-  for (const bad of ["custom", "tx::abc:1", "tx:base::1", "tx:base:abc:0x", "tx:base:abc:-1"]) {
+  assert.equal(normalizeStoredReplayKey(auth), null);
+  for (const bad of ["custom", "authorization:eip155:8453:0xaa:0xcc", "tx::abc:1", "tx:base::1", "tx:base:abc:0x", "tx:base:abc:-1"]) {
     assert.equal(normalizeStoredReplayKey(bad), null);
   }
   let now = 0;
@@ -263,13 +286,174 @@ test("seller guard: settled (authorization) first call -> 200, replay -> 409 rep
   assert.equal(first.ok, true);
   assert.equal(first.httpStatus, 200);
   assert.equal(first.verdict, "settled");
-  assert.equal(first.key, `authorization:${NETWORK}:${PAYER}:${NONCE}`);
+  // The claim is the finalized transfer event, not the authorization namespace.
+  assert.equal(first.key, `tx:${NETWORK}:${TX}:1`);
+  assert.equal(first.boundBy, "authorization");
 
   const second = await guard({ transaction: TX, authorizationNonce: NONCE });
   assert.equal(second.ok, false);
   assert.equal(second.httpStatus, 409);
   assert.equal(second.verdict, "replayed");
   assert.equal(second.key, first.key);
+});
+
+test("seller guard: shared store blocks cross-binding replay in both directions", async () => {
+  const TX_A = "0x" + "bb".repeat(32);
+  const TX_B = "0x" + "dd".repeat(32);
+  // authorization first, then the same event arrives bound by amount only.
+  {
+    const store = createMemoryReplayStore();
+    const authBound = createX402SellerGuard({
+      verify: async () => settledAuthorization({ evidence: { transaction: TX_A, logIndex: "0x1" } }),
+      replayStore: store, network: NETWORK, payTo: PAY_TO, amount: "1000",
+      authorizationNonce: NONCE,
+    });
+    const amountBound = createX402SellerGuard({
+      verify: async () => settledByAmount({ evidence: { transaction: TX_A, logIndex: "0x1" } }),
+      replayStore: store, network: NETWORK, payTo: PAY_TO, amount: "1000",
+    });
+    const first = await authBound({ transaction: TX_A, authorizationNonce: NONCE });
+    assert.equal(first.httpStatus, 200);
+    const second = await amountBound({ transaction: TX_A });
+    assert.equal(second.httpStatus, 409);
+    assert.equal(second.verdict, "replayed");
+    assert.equal(second.key, `tx:${NETWORK}:${TX_A}:1`);
+    assert.equal(store.size(), 1);
+  }
+  // amount-only first, then the same event arrives bound by authorization.
+  {
+    const store = createMemoryReplayStore();
+    const amountBound = createX402SellerGuard({
+      verify: async () => settledByAmount({ evidence: { transaction: TX_B, logIndex: "0x1" } }),
+      replayStore: store, network: NETWORK, payTo: PAY_TO, amount: "1000",
+    });
+    const authBound = createX402SellerGuard({
+      verify: async () => settledAuthorization({ evidence: { transaction: TX_B, logIndex: "0x1" } }),
+      replayStore: store, network: NETWORK, payTo: PAY_TO, amount: "1000",
+      authorizationNonce: NONCE,
+    });
+    const first = await amountBound({ transaction: TX_B });
+    assert.equal(first.httpStatus, 200);
+    const second = await authBound({ transaction: TX_B, authorizationNonce: NONCE });
+    assert.equal(second.httpStatus, 409);
+    assert.equal(second.verdict, "replayed");
+    assert.equal(second.key, `tx:${NETWORK}:${TX_B}:1`);
+    assert.equal(store.size(), 1);
+  }
+});
+
+test("seller guard: concurrent cross-binding contention on one event claims exactly once", async () => {
+  const store = createMemoryReplayStore();
+  // Both verifiers report the SAME finalized event (tx + logIndex 0x1); only the
+  // binding rule differs. The event key must collapse the whole race to one claim.
+  const runAuthorization = createX402SellerGuard({
+    verify: async () => settledAuthorization(),
+    replayStore: store, network: NETWORK, payTo: PAY_TO, amount: "1000",
+    authorizationNonce: NONCE,
+  });
+  const runAmountOnly = createX402SellerGuard({
+    verify: async () => settledByAmount({ evidence: { logIndex: "0x1" } }),
+    replayStore: store, network: NETWORK, payTo: PAY_TO, amount: "1000",
+  });
+  const outcomes = await Promise.all([
+    ...Array.from({ length: 5 }, () => runAuthorization({ transaction: TX, authorizationNonce: NONCE })),
+    ...Array.from({ length: 5 }, () => runAmountOnly({ transaction: TX })),
+  ]);
+  assert.equal(outcomes.filter(o => o.ok).length, 1, "exactly one request releases the resource");
+  assert.equal(outcomes.filter(o => o.httpStatus === 409).length, 9);
+  assert.equal(outcomes.every(o => o.key === `tx:${NETWORK}:${TX}:1` || o.key === undefined), true);
+  assert.equal(store.size(), 1);
+});
+
+test("seller guard: different log indices in the same transaction are independent claims", async () => {
+  const store = createMemoryReplayStore();
+  const make = logIndex => createX402SellerGuard({
+    verify: async () => settledByAmount({ evidence: { logIndex } }),
+    replayStore: store, network: NETWORK, payTo: PAY_TO, amount: "1000",
+  });
+  // logIndex 45 and 46 are different on-chain events in the same transaction.
+  const first = await make(45)({ transaction: TX });
+  const second = await make(46)({ transaction: TX });
+  assert.equal(first.httpStatus, 200);
+  assert.equal(second.httpStatus, 200);
+  assert.notEqual(first.key, second.key);
+  assert.equal(first.key, `tx:${NETWORK}:${TX}:45`);
+  assert.equal(second.key, `tx:${NETWORK}:${TX}:46`);
+  assert.equal(store.size(), 2);
+  // Any encoding of either index still replays its own event.
+  assert.equal((await make("0x2d")({ transaction: TX })).httpStatus, 409);
+  assert.equal((await make("0x2E")({ transaction: TX })).httpStatus, 409);
+  assert.equal((await make("0045")({ transaction: TX })).httpStatus, 409);
+  assert.equal((await make("46")({ transaction: TX })).httpStatus, 409);
+});
+
+test("seller guard: malformed logIndex on an authorization-bound result fails closed without claiming", async () => {
+  const store = createMemoryReplayStore();
+  for (const logIndex of [null, undefined, "", "0x", "0xg", "-1", "1e2", 2 ** 53]) {
+    const guard = createX402SellerGuard({
+      verify: async () => settledAuthorization({ evidence: { logIndex } }),
+      replayStore: store, network: NETWORK, payTo: PAY_TO, amount: "1000",
+      authorizationNonce: NONCE,
+    });
+    const result = await guard({ transaction: TX, authorizationNonce: NONCE });
+    assert.equal(result.httpStatus, 503, `logIndex ${String(logIndex)}`);
+    assert.equal(result.verdict, "unavailable");
+  }
+  assert.equal(store.size(), 0);
+});
+
+test("seller guard: replay identity comes from verified evidence, not caller input", async () => {
+  // The settled result carries no transaction; the proof's hash must not be used
+  // to synthesize an event identity.
+  const store = createMemoryReplayStore();
+  const guard = createX402SellerGuard({
+    verify: async () => ({
+      verdict: "settled", boundBy: "tx",
+      evidence: { from: PAYER, to: PAY_TO, amount: "1000", logIndex: "0x2" },
+    }),
+    replayStore: store, network: NETWORK, payTo: PAY_TO, amount: "1000",
+  });
+  const result = await guard({ transaction: TX });
+  assert.equal(result.httpStatus, 503);
+  assert.equal(result.verdict, "unavailable");
+  assert.equal(store.size(), 0);
+});
+
+test("seller guard: legacy authorization key still blocks its nonce proof", async () => {
+  const store = createMemoryReplayStore();
+  // A claim written by an older SDK under the retired authorization namespace.
+  store.claim(`authorization:${NETWORK}:${PAYER}:${NONCE}`, { legacy: true });
+  const guard = createX402SellerGuard({
+    verify: async () => settledAuthorization(),
+    replayStore: store, network: NETWORK, payTo: PAY_TO, amount: "1000",
+    authorizationNonce: NONCE,
+  });
+  const result = await guard({ transaction: TX, authorizationNonce: NONCE });
+  assert.equal(result.httpStatus, 409);
+  assert.equal(result.verdict, "replayed");
+  // No second write happened on the event namespace.
+  assert.equal(store.has(`tx:${NETWORK}:${TX}:1`), false);
+  assert.equal(store.size(), 1);
+});
+
+test("seller guard: legacy authorization key normalizes network alias and EVM case", async () => {
+  const store = createMemoryReplayStore();
+  const upperPayer = "0x" + "AA".repeat(20);
+  const upperNonce = "0x" + "AB".repeat(32);
+  // Old SDK stored the canonical network and lower-cased EVM payer/nonce.
+  const legacyKey = `authorization:${NETWORK}:${upperPayer.toLowerCase()}:${upperNonce.toLowerCase()}`;
+  store.claim(legacyKey, { legacy: true });
+  const guard = createX402SellerGuard({
+    verify: async () => settledAuthorization({
+      authorizationNonce: upperNonce,
+      evidence: { from: upperPayer, transaction: TX, logIndex: "0x1" },
+    }),
+    replayStore: store, network: "base", payTo: PAY_TO, amount: "1000",
+    authorizationNonce: upperNonce,
+  });
+  const result = await guard({ transaction: TX });
+  assert.equal(result.httpStatus, 409);
+  assert.equal(result.verdict, "replayed");
 });
 
 test("seller guard: settled by amount uses tx:<network>:<tx>:<logIndex> key", async () => {
