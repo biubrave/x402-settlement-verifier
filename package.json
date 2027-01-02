@@ -78,8 +78,10 @@
     "src/",
     "types/",
     "examples/free-api-replay.mjs",
+    "examples/multichain-replay.mjs",
     "examples/paystage-receipt-evidence.mjs",
     "fixtures/conformance-v0.1.0.json",
+    "docs/multichain-x402.md",
     "docs/paystage-readonly-integration.md",
     "README.md",
     "LICENSE"
@@ -88,6 +90,6 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/test-finalized-evidence.mjs test/test-x402-settlement.mjs test/test-x402-http.mjs test/test-x402-mcp-tool.mjs test/test-conformance-fixtures.mjs test/test-live-conformance-monitor.mjs test/test-free-api-replay.mjs test/paystage-receipt-evidence.test.mjs test/test-x402-guard.mjs test/test-x402-middleware.mjs test/test-x402-agent-tools.mjs test/test-x402-redact.mjs test/test-cli.mjs test/test-examples.mjs test/test-types.mjs"
+    "test": "node --test test/test-finalized-evidence.mjs test/test-x402-settlement.mjs test/test-x402-http.mjs test/test-x402-mcp-tool.mjs test/test-conformance-fixtures.mjs test/test-live-conformance-monitor.mjs test/test-free-api-replay.mjs test/test-multichain-example.mjs test/paystage-receipt-evidence.test.mjs test/test-x402-guard.mjs test/test-x402-middleware.mjs test/test-x402-agent-tools.mjs test/test-x402-redact.mjs test/test-cli.mjs test/test-examples.mjs test/test-types.mjs"
   }
 }
