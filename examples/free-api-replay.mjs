@@ -109,12 +109,14 @@ function matchesControl(result, expectedVerdict) {
       || result.facilitatorClaimedSuccess !== null || result.facilitatorClaimContradicted !== false
       || result.observations !== undefined) return false;
   if (expectedVerdict === "rejected") {
-    // v1 gives the mismatch in reason only. A different rejection is inconclusive.
-    return result.reason === "Transferred 1000 units, less than the expected 1001."
-      && result.boundBy === undefined && result.evidence === undefined;
+    if (result.reasonCode !== "amount_mismatch"
+        || result.reason !== "Transferred 1000 units, less than the expected 1001."
+        || result.boundBy !== undefined) return false;
+  } else if (result.boundBy !== "authorization") {
+    return false;
   }
   const e = result.evidence;
-  return result.boundBy === "authorization" && e?.transaction === SEPOLIA_SAMPLE.transaction
+  return e?.transaction === SEPOLIA_SAMPLE.transaction
     && e.from === SEPOLIA_SAMPLE.payer && e.to === SEPOLIA_SAMPLE.payTo.toLowerCase()
     && e.amount === SEPOLIA_SAMPLE.amount && e.token === TRANSFER.token
     && e.blockHash === TRANSFER.blockHash && e.blockNumber === TRANSFER.blockNumber

@@ -386,7 +386,7 @@ node examples/free-api-replay.mjs
 
 [`examples/free-api-replay.mjs`](examples/free-api-replay.mjs) is standalone. Save this revision and run it from any directory. It makes up to two serial POST requests to the **free** `https://api.usebiu.com/v1/x402/verify` endpoint, using the existing public Base Sepolia fixture with its authorization nonce. Only the second request's expected amount changes (`1000` → `1001` atomic USDC).
 
-With `x402-settlement-verifier@0.5.6` (or from a repository checkout), run the same checks from an ES module. This prints only a pass/fail summary for the public fixture.
+With `x402-settlement-verifier@0.5.7` (or from a repository checkout), run the same checks from an ES module. This prints only a pass/fail summary for the public fixture.
 
 ```js
 import { runReplay } from "x402-settlement-verifier/replay";
@@ -395,7 +395,7 @@ console.log({ matched });
 process.exitCode = matched ? 0 : 1;
 ```
 
-Both checks must identify the same network and transaction. Neither request supplies a facilitator claim. The expected responses have `facilitatorClaimedSuccess: null`, `facilitatorClaimContradicted: false` and no disagreement observations. The positive must match the recorded parties, token, amount, authorization binding, block and transfer log 37 (`0x25`), with two distinct HTTPS provider hosts and a finalized height covering that block. The negative must report the exact 1000 versus 1001 amount mismatch without settlement evidence. The v1 API reports this in English. A changed message or a different rejection fails the comparison.
+Both checks must identify the same network and transaction. Neither request supplies a facilitator claim. The expected responses have `facilitatorClaimedSuccess: null`, `facilitatorClaimContradicted: false` and no disagreement observations. The positive must match the recorded parties, token, amount, authorization binding, block and transfer log 37 (`0x25`), with two distinct HTTPS provider hosts and a finalized height covering that block. The negative must report the exact 1000 versus 1001 amount mismatch (`reasonCode: "amount_mismatch"`) with the matching observed 1000-unit transfer evidence and no `boundBy` settlement binding. The v1 API reports this in English. A changed message, missing/tampered evidence, or a different rejection fails the comparison.
 
 Expected fields in the standalone script's output
 
