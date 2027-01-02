@@ -259,7 +259,7 @@ Flags: `--method GET|POST`, `--api-base URL`, `--json` (raw envelope), `--protoc
 
 ### CI check (GitHub Actions)
 
-[`examples/github-action-x402-audit.yml`](examples/github-action-x402-audit.yml) is a copy-paste, read-only workflow that runs the pinned CLI (`npx x402-settlement-verifier@ audit --method "$X402_METHOD" --markdown -- "$X402_ENDPOINT_URL"`) and writes the report to `$GITHUB_STEP_SUMMARY`.
+[`examples/github-action-x402-audit.yml`](examples/github-action-x402-audit.yml) is a copy-paste, read-only workflow that runs the pinned CLI (`npx x402-settlement-verifier@0.6.2 audit --method "$X402_METHOD" --markdown -- "$X402_ENDPOINT_URL"`) and writes the report to `$GITHUB_STEP_SUMMARY`.
 
 - `workflow_dispatch` inputs: `endpoint_url` and `method` (`GET`/`POST`); both are passed through `env:` (never interpolated into `run:`), the URL follows `--`, and permissions are `contents: read` only.
 - The gate fails closed: it fails when the audit did not run (`ok !== true`), the endpoint was unreachable (`reachable === false`), `paymentChallengeFindings.fail` is not a non-negative integer, the fail count is `> 0`, or the grade is missing / unknown / `F`. `not-assessed` optional-discovery checks stay informational.
