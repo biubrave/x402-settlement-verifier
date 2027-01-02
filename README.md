@@ -216,7 +216,7 @@ Staging, read-only, no SLA, not audited. Not a production or mainnet payment com
 
 ### PayStage receipt evidence (BIU-maintained reference example)
 
-BIU maintains this optional adapter independently of PayStage. The npm package `x402-settlement-verifier@0.5.6` exports `checkPayStageEvidence` and TypeScript declarations at `x402-settlement-verifier/paystage`. See the [integration guide](docs/paystage-readonly-integration.md) for an offline example and the inputs for a live check. [Report adapter issues to BIU](https://github.com/biubrave/x402-settlement-verifier/issues).
+BIU maintains this optional adapter independently of PayStage. The npm package `x402-settlement-verifier@0.6.2` exports `checkPayStageEvidence` and TypeScript declarations at `x402-settlement-verifier/paystage`. See the [integration guide](docs/paystage-readonly-integration.md) for an offline example and the inputs for a live check. [Report adapter issues to BIU](https://github.com/biubrave/x402-settlement-verifier/issues).
 
 **Call BIU directly (optional):** Use the [free, no-wallet HTTP example](#try-it-read-only-no-payment) at `POST https://api.usebiu.com/v1/x402/verify`, or use `verify_x402_settlement` over Streamable HTTP at `https://api.usebiu.com/mcp`. Both entry points are read-only. Keep the original expected payment terms on your side; invoice, order, and delivery decisions remain with your application.
 
