@@ -1813,7 +1813,7 @@ class TestCli(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 cli.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("0.1.4", out.getvalue())
+        self.assertIn("0.1.5", out.getvalue())
 
     def test_no_command_prints_help(self):
         code, out, _ = self._run([])
