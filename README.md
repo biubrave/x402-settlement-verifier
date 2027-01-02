@@ -210,7 +210,7 @@ Staging, read-only, no SLA, not audited. Not a production or mainnet payment com
 
 ### PayStage receipt evidence (BIU-maintained reference example)
 
-BIU maintains this optional adapter independently of PayStage. The npm package `x402-settlement-verifier@0.5.3` exports `checkPayStageEvidence` and TypeScript declarations at `x402-settlement-verifier/paystage`. See the [integration guide](docs/paystage-readonly-integration.md) for an offline example and the inputs for a live check. [Report adapter issues to BIU](https://github.com/biubrave/x402-settlement-verifier/issues).
+BIU maintains this optional adapter independently of PayStage. The npm package `x402-settlement-verifier@0.5.5` exports `checkPayStageEvidence` and TypeScript declarations at `x402-settlement-verifier/paystage`. See the [integration guide](docs/paystage-readonly-integration.md) for an offline example and the inputs for a live check. [Report adapter issues to BIU](https://github.com/biubrave/x402-settlement-verifier/issues).
 
 **Call BIU directly (optional):** Use the [free, no-wallet HTTP example](#try-it-read-only-no-payment) at `POST https://api.usebiu.com/v1/x402/verify`, or use `verify_x402_settlement` over Streamable HTTP at `https://api.usebiu.com/mcp`. Both entry points are read-only. Keep the original expected payment terms on your side; invoice, order, and delivery decisions remain with your application.
 
@@ -294,6 +294,18 @@ A `settled` result carries `boundBy` so the rule that produced the verdict is le
 
 **Why can a settled transfer have `fundsMoved: false`?** The HTTP verifier reports two separate facts. `verdict: "settled"` means it observed a finalized transfer matching the supplied terms. `fundsMoved: false` means the verification call itself moved no funds. Use `verdict`, `boundBy` and `evidence` to assess the transfer. Never use `fundsMoved` to decide whether to pay again.
 
+### Caller disambiguation: unknown ≠ failed, observation ≠ delivery
+
+- **Unknown is not payment failure.** `pending`, `unavailable`, `contradictory`, HTTP `429`/`503`, or a missing entry in a merchant ledger/indexer never proves that no payment was made. Hold fulfillment, preserve the reference, and retry the read-only check later — **never auto-repay** on an inconclusive result.
+- **RPC disagreement is not payment failure.** `contradictory` means two providers answered and disagreed (e.g., stale node, fork, or mismatched log). Treat it as hold-and-investigate, not as a refund or repayment trigger.
+- **Keep entry point, chain observation, and customer fulfillment separate.** Whether a caller enters via REST (`POST /v1/x402/verify`), remote MCP (`verify_x402_settlement`), the local SDK, or an adapter such as the PayStage receipt example, all entry points report the same narrow fact — whether a finalized Circle-native USDC transfer matched the supplied terms (`boundBy: "authorization"` vs `"amount-only"`). Invoice correlation, duplicate-order prevention, and verified customer delivery remain the application's responsibility.
+
+| Layer | What it establishes | What it does **not** establish |
+|---|---|---|
+| **Entry point** (REST / MCP / SDK / PayStage adapter) | Valid request accepted (`HTTP 200` / structured response, `readOnly: true`, `fundsMoved: false`) | Payment settlement, invoice validity, or permission to retry payment |
+| **Observed chain result** (`verdict`, `boundBy`, `evidence`) | Two-node finalized Circle USDC transfer matching supplied `network`, `payTo`, `amount` (and optional `authorizationNonce`) | Off-chain invoice binding, unique order attribution, or service delivery |
+| **Verified customer / fulfillment** (merchant app layer) | Application-owned order binding, durable replay claim, and confirmed resource delivery | Substituted by a facilitator `success: true` or an `amount-only` transfer match alone |
+
 ## What it checks
 
 - **Provider pool.** Each network lists several keyless public RPC providers (Base: `mainnet.base.org`, PublicNode, dRPC, Tenderly Gateway, Pocket Network, thirdweb; Base Sepolia: `sepolia.base.org`, PublicNode, Tenderly Gateway, thirdweb, Pocket Network). At least two distinct hostnames are required and duplicates are rejected before any network call.
@@ -369,7 +381,7 @@ node examples/free-api-replay.mjs
 
 [`examples/free-api-replay.mjs`](examples/free-api-replay.mjs) is standalone. Save this revision and run it from any directory. It makes up to two serial POST requests to the **free** `https://api.usebiu.com/v1/x402/verify` endpoint, using the existing public Base Sepolia fixture with its authorization nonce. Only the second request's expected amount changes (`1000` → `1001` atomic USDC).
 
-With the package built from this revision, run the same checks from an ES module. This prints only a pass/fail summary for the public fixture. The published 0.5.3 package checks fewer fields.
+With `x402-settlement-verifier@0.5.5` (or from a repository checkout), run the same checks from an ES module. This prints only a pass/fail summary for the public fixture.
 
 ```js
 import { runReplay } from "x402-settlement-verifier/replay";
