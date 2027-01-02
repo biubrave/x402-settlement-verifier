@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "biu-x402"
-version = "0.1.4"
+version = "0.1.5"
 description = "Zero-dependency Python SDK for the BIU x402 settlement verifier: unified prepay-check + verify-payment super-tools and replay guard, for LangChain/CrewAI/FastAPI/OpenAI Agents/PydanticAI."
 readme = "README.md"
 requires-python = ">=3.10"
