@@ -509,4 +509,51 @@ for (const network of CHAINS) {
       assert.equal(result.facilitatorClaimContradicted, true);
     });
   }
+
+  // A lower third observer must not replace the original pair's finalized anchor.
+  for (const amount of [1000n, 999n])
+    for (const reverse of [false, true])
+      for (const conflict of [true, false])
+        for (const count of [2, 3])
+          run(`original pair anchor: amount ${amount}, ${reverse ? "B220/A210" : "A210/B220"}, ${conflict ? "conflict" : "valid control"}, ${count === 3 ? "with lower C200" : "pair alone"}`, async () => {
+            const pairHeight = 210n, pairHash = hash("ad");
+            const a = observer(network, {finalizedHeight: pairHeight, finalizedHash: pairHash});
+            const b = observer(network, {finalizedHeight: LATER, finalizedHash: LATER_HASH});
+            const c = observer(network);
+            a.blocks[hex(pairHeight)] = header(pairHeight, pairHash);
+            b.blocks[hex(pairHeight)] = header(pairHeight, conflict ? OTHER_HASH : pairHash);
+            // Every observer agrees at 200 and on the complete receipt and transfer.
+            // Only A/B's canonical identities at 210 can expose the disagreement.
+            const nodes = reverse ? [b, a] : [a, b];
+            const providers = count === 3 ? [...PROVIDERS, "https://rpc-c.example"] : PROVIDERS;
+            if (count === 3) nodes.push(c);
+            for (const node of nodes)
+              node.receipt.logs[0].data = "0x" + amount.toString(16).padStart(64, "0");
+            const {result, calls, logs} = await verify(network, nodes, {providers, concurrency: count});
+            assert.equal(logs[0].providers.filter(node => node.outcome === "ok").length, count,
+              "all observers must complete in the same decision batch");
+            if (conflict) {
+              assert.equal(result.verdict, "contradictory",
+                "adding a lower observer must preserve the original pair's contradiction");
+              assert.equal(result.facilitatorClaimContradicted, false);
+              assert.equal(logs[0].facilitatorClaimContradicted, false);
+              assert.deepEqual(result.observations, providers.map(provider => ({
+                provider, verdict: amount === 1000n ? "settled" : "rejected"
+              })));
+            } else if (amount === 1000n) {
+              assertSettled(result, network, {finalizedHeight: pairHeight});
+              assert.deepEqual(logs[0].quorum, PROVIDERS);
+            } else {
+              assert.equal(result.verdict, "rejected");
+              assert.equal(result.facilitatorClaimContradicted, true);
+              assert.equal(logs[0].facilitatorClaimContradicted, true);
+            }
+            const anchors = calls.filter(call => call.method === "eth_getBlockByNumber" &&
+              call.params[0] !== "finalized" && call.params[0] !== hex(HEIGHT));
+            assert.deepEqual(anchors[0] && {url: anchors[0].url, params: anchors[0].params}, {
+              url: PROVIDERS[reverse ? 0 : 1], params: [hex(pairHeight), false]
+            }, "verify the original pair at 210 before connecting any lower third observer");
+            assert.equal(anchors.length, conflict || count === 2 ? 1 : 2,
+              "stop on the original pair's conflict; otherwise use at most two anchor queries");
+          });
 }

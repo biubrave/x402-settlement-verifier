@@ -374,8 +374,11 @@ async function runQuorum(pool,net,exp,payer,hash,fetcher,limits){
       /* A lagging finalized head is normal. Compare the higher observer's
        * canonical block at the lower finalized height, never the two heights' hashes.
        * Keep these observers: missing evidence is unavailable, not a reason to shop. */
-      const low=ordered.reduce((a,b)=>a.value.finality.height<b.value.finality.height?a:b);
-      for(const high of ordered.filter(item=>item.value.finality.height>low.value.finality.height)){
+      /* Preserve the output pair's own common height before connecting any
+       * additional completed observer; a lower third head cannot replace it. */
+      for(const item of ordered.slice(1)){
+        const [low,high]=first.value.finality.height<item.value.finality.height?[first,item]:[item,first];
+        if(low.value.finality.height===high.value.finality.height)continue;
         const remaining=deadline-Date.now();
         if(remaining<=0)return {verdict:"unavailable",reason:UNAVAILABLE_REASON};
         const controller=new AbortController();
