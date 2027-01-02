@@ -6,6 +6,8 @@ Independent, read-only check that an x402 payment really settled on chain, inste
 [![npm](https://img.shields.io/npm/v/x402-settlement-verifier.svg)](https://www.npmjs.com/package/x402-settlement-verifier)
 [![PyPI](https://img.shields.io/pypi/v/biu-x402.svg)](https://pypi.org/project/biu-x402/)
 [![Live Conformance](https://github.com/biubrave/x402-settlement-verifier/actions/workflows/live-conformance-monitor.yml/badge.svg)](https://github.com/biubrave/x402-settlement-verifier/actions/workflows/live-conformance-monitor.yml)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-biubrave-x402-settlement-verifier-32201d62/badge.svg)](https://www.tensorblock.co/mcp/servers/github-biubrave-x402-settlement-verifier-32201d62)
+
 
 An x402 facilitator tells the seller "verified" or "settled"; a merchant that releases the paid resource on that word alone can hand out service before any money moved. Research on 15 major x402 facilitators reported rule violations at all of them, and over 93% of observed merchant servers were bound to a single facilitator (Wang et al., "When HTTP 402 Meets the Blockchain", arXiv:2607.19545, USENIX Security 2026).
 
