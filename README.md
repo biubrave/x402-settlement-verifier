@@ -7,6 +7,7 @@ Independent, read-only check that an x402 payment really settled on chain, inste
 [![PyPI](https://img.shields.io/pypi/v/biu-x402.svg)](https://pypi.org/project/biu-x402/)
 [![Live Conformance](https://github.com/biubrave/x402-settlement-verifier/actions/workflows/live-conformance-monitor.yml/badge.svg)](https://github.com/biubrave/x402-settlement-verifier/actions/workflows/live-conformance-monitor.yml)
 [![A2A Agent Card](https://a2acards.com/badges/biu-brave-usdc-evidence-agent.svg)](https://a2acards.com/cards/biu-brave-usdc-evidence-agent/)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-biubrave-x402-settlement-verifier-32201d62/badge.svg)](https://www.tensorblock.co/mcp/servers/github-biubrave-x402-settlement-verifier-32201d62)
 
 An x402 facilitator tells the seller "verified" or "settled"; a merchant that releases the paid resource on that word alone can hand out service before any money moved. Research on 15 major x402 facilitators reported rule violations at all of them, and over 93% of observed merchant servers were bound to a single facilitator (Wang et al., "When HTTP 402 Meets the Blockchain", arXiv:2607.19545, USENIX Security 2026).
 
@@ -216,7 +217,7 @@ Staging, read-only, no SLA, not audited. Not a production or mainnet payment com
 
 ### PayStage receipt evidence (BIU-maintained reference example)
 
-BIU maintains this optional adapter independently of PayStage. The npm package `x402-settlement-verifier@0.5.6` exports `checkPayStageEvidence` and TypeScript declarations at `x402-settlement-verifier/paystage`. See the [integration guide](docs/paystage-readonly-integration.md) for an offline example and the inputs for a live check. [Report adapter issues to BIU](https://github.com/biubrave/x402-settlement-verifier/issues).
+BIU maintains this optional adapter independently of PayStage. The npm package `x402-settlement-verifier@0.6.2` exports `checkPayStageEvidence` and TypeScript declarations at `x402-settlement-verifier/paystage`. See the [integration guide](docs/paystage-readonly-integration.md) for an offline example and the inputs for a live check. [Report adapter issues to BIU](https://github.com/biubrave/x402-settlement-verifier/issues).
 
 **Call BIU directly (optional):** Use the [free, no-wallet HTTP example](#try-it-read-only-no-payment) at `POST https://api.usebiu.com/v1/x402/verify`, or use `verify_x402_settlement` over Streamable HTTP at `https://api.usebiu.com/mcp`. Both entry points are read-only. Keep the original expected payment terms on your side; invoice, order, and delivery decisions remain with your application.
 
@@ -298,7 +299,7 @@ A `settled` result carries `boundBy` so the rule that produced the verdict is le
 
 `facilitatorClaimContradicted` is `true` when the payment response said `success: true` but the verdict is `rejected`. Every result carries `readOnly: true` and `stored: false`.
 
-**Why can a settled transfer have `fundsMoved: false`?** The HTTP verifier reports two separate facts. `verdict: "settled"` means it observed a finalized transfer matching the supplied terms. `fundsMoved: false` means the verification call itself moved no funds. Use `verdict`, `boundBy` and `evidence` to assess the transfer. Never use `fundsMoved` to decide whether to pay again.
+**Why can a settled transfer have `fundsMoved: false`?** The HTTP verifier reports two separate facts. `verdict: "settled"` means it observed a finalized transfer matching the supplied terms; `evidence` holds the block, transaction hash, `from`, `to` and amount of that on-chain transfer. `fundsMoved: false` (with `readOnly: true` on the same response envelope) describes **the verification call only**: the call is read-only and moved no caller funds. It does **not** mean no on-chain transfer occurred. Use `verdict`, `boundBy` and `evidence` to assess the transfer. Never use `fundsMoved` to decide whether to pay again.
 
 ### Caller disambiguation: unknown ≠ failed, observation ≠ delivery
 
@@ -343,9 +344,13 @@ A `settled` result carries `boundBy` so the rule that produced the verdict is le
 
 `network`, `payTo` and `amount` are required; supply `transaction`, `paymentResponse`, or both. Optional: `payer`, `notBefore`, `notAfter`, `authorizationNonce`. Unknown fields are rejected. A valid request returns HTTP 200 with `ok: true`, `schema: "biu-x402-settlement/v1"`, `readOnly: true`, `stored: false`, `fundsMoved: false` and the verifier result.
 
+The request body is **flat**: `network`, `payTo` and `amount` sit at the top level next to `transaction` / `paymentResponse`, and the hosted `POST https://api.usebiu.com/v1/x402/verify` endpoint takes the same flat JSON shape. The local JS library is different — `verifySettlement({ expected: { network, payTo, amount, ... }, transaction })` nests the expected terms under `expected`. To reuse a library example over HTTP, flatten `expected` into the top level and keep `transaction` (and optional `paymentResponse`) beside it.
+
+In the response envelope, `readOnly: true` and `fundsMoved: false` describe the verification call itself: it is read-only and moved no caller funds. They do **not** mean no on-chain transfer occurred — `verdict: "settled"` together with `evidence` reports the observed finalized Circle USDC transfer.
+
 ## MCP tool
 
-`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `authorizationNonce`, `transaction`, `paymentResponse`). The official public endpoint serves it at `POST https://api.usebiu.com/mcp` (Streamable HTTP, stateless JSON responses; [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.biubrave%2Fbiu/versions/latest) `io.github.biubrave/biu` `v0.1.2`).
+`src/x402-mcp-tool.mjs` exposes the same check as the MCP tool `verify_x402_settlement` (input schema: `network`, `payTo`, `amount`, optional `payer`, `notBefore`, `notAfter`, `authorizationNonce`, `transaction`, `paymentResponse`). The official public endpoint serves it at `POST https://api.usebiu.com/mcp` (Streamable HTTP, stateless JSON responses; [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.biubrave%2Fbiu/versions/latest) `io.github.biubrave/biu` `v0.1.3`).
 
 ## Structured logs
 
@@ -358,6 +363,8 @@ Each completed check writes one JSON line to `console.log`:
 The line never contains request bodies, the `paymentResponse` header, payer addresses or any caller-supplied field other than the transaction hash.
 
 ## Try it (read-only, no payment)
+
+`POST https://api.usebiu.com/v1/x402/verify` takes a **flat JSON body**: `network`, `payTo`, `amount` and `transaction` (plus optional `payer`, `notBefore`, `notAfter`, `authorizationNonce`, `paymentResponse`) are all top-level keys, exactly as in the `curl` calls below. This differs from the local JS library, where `verifySettlement({ expected: { network, payTo, amount, ... }, transaction })` nests the expected terms under `expected` (see [Usage](#usage)). `readOnly: true` and `fundsMoved: false` in the response describe the verification call — read-only, no caller funds moved — not the absence of an on-chain transfer; `verdict: "settled"` and `evidence` report the observed transfer.
 
 ```bash
 # Base Sepolia: a real finalized USDC transfer (expect "verdict":"settled")

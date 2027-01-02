@@ -7,7 +7,7 @@ BIU maintains this optional read-only [adapter](https://github.com/biubrave/x402
 With Node.js 20 or later, install the version that includes the adapter and its TypeScript declarations.
 
 ```sh
-npm install --save-exact x402-settlement-verifier@0.5.3
+npm install --save-exact x402-settlement-verifier@0.6.2
 ```
 
 Save this example as `check.mjs` and run `node check.mjs`. Once installed, this example makes no network requests.
