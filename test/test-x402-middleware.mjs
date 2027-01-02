@@ -924,8 +924,8 @@ test("hosted guard refuses incomplete network, transaction and asset evidence wi
   }
 });
 
-test("hosted guard binds Base and Base Sepolia assets while preserving optional top-level fields", async () => {
-  for (const network of [NETWORK, "base", "eip155:84532", "base-sepolia"]) {
+test("hosted guard binds all 6 Circle-native EVM USDC networks while preserving optional top-level fields", async () => {
+  for (const network of [NETWORK, "base", "eip155:84532", "base-sepolia", "eip155:137", "polygon", "polygon-pos", "eip155:42161", "arbitrum", "arbitrum-one", "eip155:10", "optimism", "op-mainnet", "eip155:1", "ethereum", "mainnet"]) {
     const reply = {
       ...hostedSettlement, network, boundBy: "authorization",
       evidence: { ...hostedSettlement.evidence, token: usdcFor(network).toUpperCase().replace("0X", "0x") },
@@ -939,7 +939,7 @@ test("hosted guard binds Base and Base Sepolia assets while preserving optional 
     assert.equal((await guard({ transaction: TX })).httpStatus, 200, network);
     assert.equal((await guard({ transaction: TX })).httpStatus, 409, network);
   }
-  for (const network of ["eip155:1", "solana", "eip155:999999"]) {
+  for (const network of ["solana", "eip155:999999"]) {
     const guard = createX402SellerGuard({
       mode: "hosted", network, payTo: PAY_TO, amount: "1000",
       fetcher: async () => Response.json({ ...hostedSettlement, network }),

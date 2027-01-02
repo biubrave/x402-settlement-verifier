@@ -32,6 +32,10 @@ export interface NetworkProviderPool {
 export interface NetworkRegistry {
   readonly "eip155:8453": NetworkProviderPool & { readonly name: "Base"; readonly chainId: 8453n };
   readonly "eip155:84532": NetworkProviderPool & { readonly name: "Base Sepolia"; readonly chainId: 84532n };
+  readonly "eip155:137": NetworkProviderPool & { readonly name: "Polygon PoS"; readonly chainId: 137n };
+  readonly "eip155:42161": NetworkProviderPool & { readonly name: "Arbitrum One"; readonly chainId: 42161n };
+  readonly "eip155:10": NetworkProviderPool & { readonly name: "OP Mainnet"; readonly chainId: 10n };
+  readonly "eip155:1": NetworkProviderPool & { readonly name: "Ethereum"; readonly chainId: 1n };
 }
 
 /** Registry of verified networks and their keyless RPC provider pools. */

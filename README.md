@@ -9,7 +9,7 @@ Independent, read-only check that an x402 payment really settled on chain, inste
 
 An x402 facilitator tells the seller "verified" or "settled"; a merchant that releases the paid resource on that word alone can hand out service before any money moved. Research on 15 major x402 facilitators reported rule violations at all of them, and over 93% of observed merchant servers were bound to a single facilitator (Wang et al., "When HTTP 402 Meets the Blockchain", arXiv:2607.19545, USENIX Security 2026).
 
-This tool answers one question instead: **is there a finalized Circle USDC transfer on Base or Base Sepolia that matches what the seller expected?** It does not hold keys, connect wallets, move funds, act as a facilitator or store requests.
+This tool answers one question instead: **is there a finalized Circle-native USDC transfer on Base, Base Sepolia, Polygon PoS, Arbitrum One, OP Mainnet, or Ethereum that matches what the seller expected?** It does not hold keys, connect wallets, move funds, act as a facilitator or store requests.
 
 ### MPP API billing and ERC-8183 escrow trials
 
@@ -205,7 +205,7 @@ Only networks you explicitly allow are inspected; the default stays fail-closed 
 
 Staging, read-only, no SLA, not audited. Not a production or mainnet payment component.
 
-- Settlement verification is currently for **Base (`eip155:8453`) and Base Sepolia (`eip155:84532`)** Circle native USDC. The buyer guard (`./guard`) additionally inspects/validates L2 and Solana challenges today; the seller middleware's *hosted* verifier (`mode: "hosted"`) can check any network the endpoint supports, while the bundled local two-node verifier stays Base / Base Sepolia.
+- Settlement verification covers **six Circle-native EVM USDC networks**: **Base (`eip155:8453`)**, **Base Sepolia (`eip155:84532`)**, **Polygon PoS (`eip155:137`)**, **Arbitrum One (`eip155:42161`)**, **OP Mainnet (`eip155:10`)**, and **Ethereum (`eip155:1`)** — rejecting bridged `USDC.e` and look-alike contracts on every chain. The buyer guard (`./guard`) also inspects Solana challenges, and the hosted `/v1/verify` endpoint additionally verifies Solana/MPP/L402 evidence.
 - `exact`-scheme single transfers only (EIP-3009 `transferWithAuthorization` produces exactly one `Transfer` log). It does not cover `upto`, `batch-settlement`, `clearing`, `auth-capture`, or look-alike tokens. When you pass the optional `authorizationNonce` from the payment payload, it also requires the matching Circle USDC `AuthorizationUsed(authorizer, nonce)` event in the same transaction. The seller middleware is the **replay/idempotency** layer on top; the verifier itself keeps no nonce or replay registry.
 - `settled` requires the transaction to be at or below the `finalized` block, about 13 minutes after inclusion on Base. It is for asynchronous confirmation, reconciliation and post-incident evidence, **not** a synchronous release gate.
 - A public read-only endpoint is available at `POST https://api.usebiu.com/v1/x402/verify` (free, rate-limited, server-to-server, no SLA).
@@ -386,7 +386,7 @@ node examples/free-api-replay.mjs
 
 [`examples/free-api-replay.mjs`](examples/free-api-replay.mjs) is standalone. Save this revision and run it from any directory. It makes up to two serial POST requests to the **free** `https://api.usebiu.com/v1/x402/verify` endpoint, using the existing public Base Sepolia fixture with its authorization nonce. Only the second request's expected amount changes (`1000` → `1001` atomic USDC).
 
-With `x402-settlement-verifier@0.5.7` (or from a repository checkout), run the same checks from an ES module. This prints only a pass/fail summary for the public fixture.
+With `x402-settlement-verifier@0.6.0` (or from a repository checkout), run the same checks from an ES module. This prints only a pass/fail summary for the public fixture.
 
 ```js
 import { runReplay } from "x402-settlement-verifier/replay";
@@ -465,7 +465,7 @@ res = biu_verify_payment({"network": "eip155:8453", "payTo": "0x…", "amount": 
 # protocol="auto" routes to the unified multi-protocol POST /v1/verify (x402 / Solana / Tempo MPP / L402)
 ```
 
-Every request sends `User-Agent: biu-x402-python/0.1.5 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
+Every request sends `User-Agent: biu-x402-python/0.1.6 (+https://usebiu.com)` and JSON `Accept`/`Content-Type` headers, never a browser `Origin`.
 
 It also ships the buyer-side `inspect_x402_challenge` guard, the seller-side `X402SellerGuard` / `MemoryReplayStore` replay guard, a zero-dependency ASGI middleware (`ASGIReplayGuardMiddleware`, works with FastAPI/Starlette) and `create_agent_tools()` for the two super-tools. Tests: `python3 -m unittest discover -s python/tests -v`. See [`python/README.md`](python/README.md).
 

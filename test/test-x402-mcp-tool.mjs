@@ -64,7 +64,7 @@ test("handler accepts a payment response header alone and reports pending", asyn
 });
 
 test("handler turns invalid input into an MCP error result, not a throw", async () => {
-  const r = await x402ToolHandler(fetcher(), { log: silent })({ ...input, network: "eip155:1" });
+  const r = await x402ToolHandler(fetcher(), { log: silent })({ ...input, network: "eip155:999999" });
   assert.equal(r.isError, true);
   assert.equal(r.structuredContent.code, "INVALID_INPUT");
   assert.match(r.structuredContent.error, /Unsupported network/);

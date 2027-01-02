@@ -136,7 +136,7 @@ test("verifyX402Http accepts a payment-response header alone", async () => {
 
 test("verifyX402Http rejects malformed payloads before any RPC call", async () => {
   const { fetcher, calls } = fetcherFor({});
-  await assert.rejects(verifyX402Http({ ...input, network: "eip155:1" }, fetcher, { log: silent }), /Unsupported network/);
+  await assert.rejects(verifyX402Http({ ...input, network: "eip155:999999" }, fetcher, { log: silent }), /Unsupported network/);
   await assert.rejects(verifyX402Http({ ...input, transaction: "0x1234" }, fetcher, { log: silent }), /transaction hash/);
   assert.equal(calls.length, 0);
 });

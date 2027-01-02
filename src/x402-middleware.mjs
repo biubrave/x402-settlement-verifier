@@ -218,10 +218,10 @@ export function createHostedX402Verifier({
           && data.transaction.toLowerCase() === evidence.transaction.toLowerCase()));
       const bodyCanonical = canonicalNetwork(body.network);
       const respCanonical = canonicalNetwork(data.network);
-      // The hosted x402 schema currently verifies Base and Base Sepolia only.
+      // Hosted x402 verifies the six supported Circle-native EVM USDC networks.
       // Never infer a missing network or accept a different asset as USDC.
-      const networkOk = (bodyCanonical === "eip155:8453" || bodyCanonical === "eip155:84532")
-        && respCanonical === bodyCanonical;
+      const HOSTED_EVM_NETWORKS = new Set(["eip155:8453", "eip155:84532", "eip155:137", "eip155:42161", "eip155:10", "eip155:1"]);
+      const networkOk = HOSTED_EVM_NETWORKS.has(bodyCanonical) && respCanonical === bodyCanonical;
       const tokenOk = networkOk && typeof evidence?.token === "string"
         && evidence.token.toLowerCase() === usdcFor(bodyCanonical);
       const evmNetwork = bodyCanonical !== null ? bodyCanonical.startsWith("eip155:") : /^eip155:/i.test(String(body.network));
