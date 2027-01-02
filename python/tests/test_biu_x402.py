@@ -692,9 +692,11 @@ class TestSellerGuard(unittest.TestCase):
             valid = {
                 "ok": True, "schema": "biu-x402-settlement/v1", "readOnly": True,
                 "stored": False, "fundsMoved": False, "verdict": "settled",
+                "network": "eip155:8453",
                 "boundBy": "authorization" if nonce else "amount-only",
                 "evidence": {"transaction": tx, "from": PAY_TO, "to": PAY_TO,
-                             "amount": "1000", "logIndex": "0x2"},
+                             "amount": "1000", "logIndex": "0x2",
+                             "token": CIRCLE_USDC_BY_NETWORK["eip155:8453"]},
             }
             invalid = [
                 {"ok": False}, {"schema": "other"}, {"readOnly": False},
@@ -1217,10 +1219,58 @@ class TestSellerGuard(unittest.TestCase):
             "boundBy": "amount-only", "network": "eip155:8453",
             "transaction": tx,
             "evidence": {"transaction": tx, "from": PAY_TO, "to": PAY_TO,
-                         "amount": "1000", "logIndex": "0x2"},
+                         "amount": "1000", "logIndex": "0x2",
+                         "token": CIRCLE_USDC_BY_NETWORK["eip155:8453"]},
         }
         reply.update(overrides)
         return reply
+
+    @mock.patch("biu_x402.middleware.biu_verify_payment")
+    def test_hosted_refuses_incomplete_network_transaction_and_asset_without_claim(self, verify):
+        tx = "0x" + "11" * 32
+        valid = self._hosted_reply(tx)
+        missing_network = dict(valid)
+        del missing_network["network"]
+        replies = [missing_network]
+        replies += [{**valid, "network": network}
+                    for network in (None, "", 8453, "eip155:999999")]
+        replies += [{**valid, "transaction": value}
+                    for value in (None, "", 123, False, [], {}, "0x" + "0" * 64)]
+        missing_token = {**valid, "evidence": dict(valid["evidence"])}
+        del missing_token["evidence"]["token"]
+        replies.append(missing_token)
+        replies += [{**valid, "evidence": {**valid["evidence"], "token": token}}
+                    for token in (None, "", 123, "0x" + "44" * 20,
+                                  CIRCLE_USDC_BY_NETWORK["eip155:84532"])]
+        for reply in replies:
+            with self.subTest(reply=reply):
+                verify.return_value = reply
+                store = mock.Mock()
+                store.has.return_value = False
+                store.claim.return_value = {"claimed": True}
+                guard = X402SellerGuard("eip155:8453", PAY_TO, "1000", replay_store=store)
+                result = guard({"transaction": tx})
+                self.assertEqual(result["http_status"], 503)
+                self.assertEqual(result["verdict"], "unavailable")
+                store.claim.assert_not_called()
+
+    @mock.patch("biu_x402.middleware.biu_verify_payment")
+    def test_hosted_base_assets_and_optional_top_level_fields(self, verify):
+        tx = "0x" + "11" * 32
+        for network in ("eip155:8453", "base", "eip155:84532", "base-sepolia"):
+            with self.subTest(network=network):
+                reply = self._hosted_reply(tx, network=network, boundBy="authorization")
+                reply["evidence"]["token"] = CIRCLE_USDC_BY_NETWORK[network].upper().replace("0X", "0x")
+                del reply["transaction"]
+                verify.return_value = reply
+                guard = X402SellerGuard(network, PAY_TO, "1000", authorizationNonce="0x" + "ab" * 32)
+                self.assertEqual(guard({"transaction": tx})["http_status"], 200)
+                self.assertEqual(guard({"transaction": tx})["http_status"], 409)
+        for network in ("eip155:1", "solana", "eip155:999999"):
+            verify.return_value = self._hosted_reply(tx, network=network)
+            guard = X402SellerGuard(network, PAY_TO, "1000")
+            self.assertEqual(guard({"transaction": tx})["http_status"], 503, network)
+            self.assertEqual(len(guard.store), 0)
 
     @mock.patch("biu_x402.middleware.biu_verify_payment")
     def test_hosted_settled_requires_response_to_request_binding(self, verify):
