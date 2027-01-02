@@ -11,6 +11,11 @@ An x402 facilitator tells the seller "verified" or "settled"; a merchant that re
 
 This tool answers one question instead: **is there a finalized Circle USDC transfer on Base or Base Sepolia that matches what the seller expected?** It does not hold keys, connect wallets, move funds, act as a facilitator or store requests.
 
+### MPP API billing and ERC-8183 escrow trials
+
+Run the [read-only integration trial](docs/mpp-erc8183-integration.md) with public Tempo and escrow release/refund examples, then compare one record you are authorized to use. Keep settlement, order linkage and delivery separate. No wallet, payment or private credentials required.
+
+
 ## Agent framework tools (`x402-settlement-verifier/agent-tools`)
 
 Drop BIU's two read-only checks into any agent as tools: `verify_x402_settlement` (did the payment really settle?) and `inspect_x402_challenge` (is this 402 safe to sign, under my cap?). Zero dependencies: you pass in your framework's own helper. Runs locally against public RPC, no API key, no BIU server, no wallet access.
