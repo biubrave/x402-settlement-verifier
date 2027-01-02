@@ -6,6 +6,7 @@ Independent, read-only check that an x402 payment really settled on chain, inste
 [![npm](https://img.shields.io/npm/v/x402-settlement-verifier.svg)](https://www.npmjs.com/package/x402-settlement-verifier)
 [![PyPI](https://img.shields.io/pypi/v/biu-x402.svg)](https://pypi.org/project/biu-x402/)
 [![Live Conformance](https://github.com/biubrave/x402-settlement-verifier/actions/workflows/live-conformance-monitor.yml/badge.svg)](https://github.com/biubrave/x402-settlement-verifier/actions/workflows/live-conformance-monitor.yml)
+[![A2A Agent Card](https://a2acards.com/badges/biu-brave-usdc-evidence-agent.svg)](https://a2acards.com/cards/biu-brave-usdc-evidence-agent/)
 
 An x402 facilitator tells the seller "verified" or "settled"; a merchant that releases the paid resource on that word alone can hand out service before any money moved. Research on 15 major x402 facilitators reported rule violations at all of them, and over 93% of observed merchant servers were bound to a single facilitator (Wang et al., "When HTTP 402 Meets the Blockchain", arXiv:2607.19545, USENIX Security 2026).
 
@@ -386,7 +387,7 @@ node examples/free-api-replay.mjs
 
 [`examples/free-api-replay.mjs`](examples/free-api-replay.mjs) is standalone. Save this revision and run it from any directory. It makes up to two serial POST requests to the **free** `https://api.usebiu.com/v1/x402/verify` endpoint, using the existing public Base Sepolia fixture with its authorization nonce. Only the second request's expected amount changes (`1000` → `1001` atomic USDC).
 
-With `x402-settlement-verifier@0.6.0` (or from a repository checkout), run the same checks from an ES module. This prints only a pass/fail summary for the public fixture.
+With `x402-settlement-verifier@0.6.1` (or from a repository checkout), run the same checks from an ES module. This prints only a pass/fail summary for the public fixture.
 
 ```js
 import { runReplay } from "x402-settlement-verifier/replay";
