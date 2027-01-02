@@ -156,9 +156,11 @@ export async function amountMismatchScenario(network = "eip155:8453") {
  * the lower height; mismatching anchor -> contradictory. */
 export async function commonAnchorScenario({ mismatch = false } = {}) {
   const network = "eip155:137";
-  const lower = mockNode({ network, finalizedHeight: 200, finalizedHash: FINALIZED_HASH });
+  const sharedTimestamp = Math.floor(Date.now() / 1000) - 600;
+  const lower = mockNode({ network, timestamp: sharedTimestamp, finalizedHeight: 200, finalizedHash: FINALIZED_HASH });
   const higher = mockNode({
     network,
+    timestamp: sharedTimestamp,
     finalizedHeight: 220,
     finalizedHash: LATER_FINALIZED_HASH,
     anchors: { [hex(200)]: mismatch ? OTHER_HASH : FINALIZED_HASH },

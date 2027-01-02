@@ -19,8 +19,9 @@ with zero dependencies (`src/x402-settlement.mjs`).
 - Bridged `USDC.e` is rejected by **exact native-contract matching** (`net.usdc` must equal the
   Circle address above), not by a denylist. A transfer from any other ERC-20 contract — including
   `USDC.e` on Polygon / Arbitrum / OP Mainnet — returns `verdict: "rejected"`.
-- Network input accepts the CAIP-2 id or any x402 v1 short name alias (case-insensitive matching
-  after trimming); unknown networks fail closed before any RPC call.
+- Network input accepts the exact CAIP-2 id or lowercase x402 v1 short-name alias from the table
+  above (no automatic trimming or case-folding in `verifySettlement` — callers should normalize
+  external input with `.trim().toLowerCase()` first); unknown networks fail closed before any RPC call.
 - Each network has its own pool of keyless public RPC providers. A verdict needs a quorum of **two
   distinct-hostname providers** that complete successfully and agree. Pool sizes above are the
   defaults shipped with the library; callers may pass `providers` to override.
@@ -29,9 +30,10 @@ with zero dependencies (`src/x402-settlement.mjs`).
 
 ### 1. Local two-node verification (`verifySettlement`)
 
-Nested `{ expected, transaction }` input. All RPC traffic goes through the injected `fetcher`, so
-this snippet runs offline with synthetic nodes (see `examples/multichain-replay.mjs` for a fully
-self-contained offline demo).
+Nested `{ expected, transaction }` input. By default `verifySettlement` calls the live public RPC
+providers below (replace `transaction` with a real finalized hash); pass an injected `fetcher`
+option for offline tests (see `examples/multichain-replay.mjs` for a fully self-contained offline
+demo).
 
 ```js
 import { verifySettlement } from "x402-settlement-verifier";
@@ -123,10 +125,14 @@ const b = buildReplayKey({ network: "eip155:137", transaction: "0x" + "ab".repea
 // a === b === "tx:eip155:137:0xab...:10"
 ```
 
-Each guard enforces its own `network`/`payTo`/`amount`; a duplicate submission of the same finalized
-event answers `verdict: "replayed"` (HTTP 409) instead of releasing twice. Non-settled verdicts
-(`pending` / `unavailable` / `contradictory` / `rejected`) are HTTP 503/402 and never consume the
-replay key, so a later retry can still settle.
+Each guard enforces its own `network`/`payTo`/`amount`; within a replay store's lifetime and
+scope, a duplicate submission of the same finalized event answers `verdict: "replayed"` (HTTP 409)
+instead of releasing twice. When `replayStore` is omitted (as in the minimal snippet above), each
+guard uses an independent single-process in-memory store (default 24-hour TTL, lost on process
+restart and subject to capacity eviction) — multi-instance or persistent production sellers MUST
+pass a shared durable `replayStore` with atomic claims. Non-settled verdicts (`pending` /
+`unavailable` / `contradictory` / `rejected`) are HTTP 503/402 and never consume the replay key,
+so a later retry can still settle.
 
 ## Finality and safety boundaries
 
