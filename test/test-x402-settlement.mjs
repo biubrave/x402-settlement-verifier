@@ -346,7 +346,7 @@ test("authorizationNonce: optional EIP-3009 AuthorizationUsed binding must match
 });
 
 test("input validation and header decoding",async()=>{
-  assert.throws(()=>normalizeExpectation({...expected,network:"eip155:1"}),/Unsupported network/);
+  assert.throws(()=>normalizeExpectation({...expected,network:"eip155:999999"}),/Unsupported network/);
   assert.throws(()=>normalizeExpectation({...expected,amount:"0.001"}),/atomic units/);
   assert.throws(()=>normalizeExpectation({...expected,payTo:"0x123"}),/payTo/);
   assert.throws(()=>decodePaymentResponse("not base64!!"),/base64 JSON/);
@@ -355,4 +355,38 @@ test("input validation and header decoding",async()=>{
   assert.equal(d.errorReason,"insufficient_funds");
   await assert.rejects(verifySettlement({expected,transaction:"0x1234"},{fetcher:allNodes().fetcher,log:silent}),/transaction hash/);
   await assert.rejects(verifySettlement({expected},{fetcher:allNodes().fetcher,log:silent}),/Missing transaction/);
+});
+
+test("multi-chain EVM Circle-native USDC: Polygon, Arbitrum, Optimism and Ethereum settle and reject bridged USDC.e",async()=>{
+  const chains=[
+    ["eip155:137","polygon",137,"0x3c499c542cef5e3811e1192ce70d8cc03d5c3359","0x2791bca1f2de4661ed88a30c99a7a9449aa84174"],
+    ["eip155:42161","arbitrum",42161,"0xaf88d065e77c8cc2239327c5edb3a432268e5831","0xff970a61a04b1ca14834a43f5de4533ebddb5cc8"],
+    ["eip155:10","optimism",10,"0x0b2c639c533813f4aa9d7837caf62653d097ff85","0x7f5c764cbc14f9669b88837ca1490cca17c31607"],
+    ["eip155:1","ethereum",1,"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48","0xdac17f958d2ee523a2206206994597c13d831ec7"]
+  ];
+  for(const [caip2,alias,chainIdNum,nativeUsdc,bridgedOrOther] of chains){
+    assert.equal(normalizeExpectation({...expected,network:alias}).network,caip2);
+    const nativeLog=transferLog({token:nativeUsdc});
+    const authLog=authorizationUsedLog({token:nativeUsdc});
+    const okNode=node({chainId:chainIdNum,logs:[authLog,nativeLog]});
+    const pool=NETWORKS[caip2].providers;
+    const f=fetcherFor({[pool[0]]:okNode,[pool[1]]:okNode});
+    const settled=await verifySettlement({expected:{...expected,network:alias,authorizationNonce:NONCE},transaction:HASH},{fetcher:f.fetcher,log:silent});
+    assert.equal(settled.verdict,"settled",caip2);
+    assert.equal(settled.network,caip2);
+    assert.equal(settled.boundBy,"authorization");
+    assert.equal(settled.evidence.token,nativeUsdc);
+
+    // Bridged USDC.e / other ERC-20 MUST be rejected on every chain.
+    const bridgedNode=node({chainId:chainIdNum,logs:[transferLog({token:bridgedOrOther})]});
+    const fBridged=fetcherFor({[pool[0]]:bridgedNode,[pool[1]]:bridgedNode});
+    const rej=await verifySettlement({expected:{...expected,network:caip2},transaction:HASH},{fetcher:fBridged.fetcher,log:silent});
+    assert.equal(rej.verdict,"rejected",caip2+" bridged");
+
+    // Wrong chainId RPC node MUST be disqualified (unavailable).
+    const wrongChainNode=node({chainId:8453,logs:[nativeLog]});
+    const fWrong=fetcherFor({[pool[0]]:wrongChainNode,[pool[1]]:wrongChainNode});
+    const unavail=await verifySettlement({expected:{...expected,network:caip2},transaction:HASH},{fetcher:fWrong.fetcher,providers:[pool[0],pool[1]],log:silent});
+    assert.equal(unavail.verdict,"unavailable",caip2+" wrong chainId");
+  }
 });

@@ -11,11 +11,27 @@ export type SettlementVerdict = "settled" | "pending" | "rejected" | "unavailabl
  * - `"amount-only"`: no nonce was supplied; exact-amount matching alone produced the verdict. */
 export type BoundBy = "authorization" | "amount-only";
 
-/** Canonical CAIP-2 ids the bundled verifier can check (Base mainnet, Base Sepolia). */
-export type VerifyNetwork = "eip155:8453" | "eip155:84532";
+/** Canonical CAIP-2 ids the bundled verifier can check (Base, Base Sepolia, Polygon PoS, Arbitrum One, OP Mainnet, Ethereum). */
+export type VerifyNetwork =
+  | "eip155:8453"
+  | "eip155:84532"
+  | "eip155:137"
+  | "eip155:42161"
+  | "eip155:10"
+  | "eip155:1";
 
 /** x402 v1 short names accepted by `networkKey()` and normalized to their CAIP-2 id. */
-export type VerifyNetworkAlias = "base" | "base-sepolia";
+export type VerifyNetworkAlias =
+  | "base"
+  | "base-sepolia"
+  | "polygon"
+  | "polygon-pos"
+  | "arbitrum"
+  | "arbitrum-one"
+  | "optimism"
+  | "op-mainnet"
+  | "ethereum"
+  | "mainnet";
 
 /** Any network value accepted in `expected.network`. */
 export type VerifyNetworkInput = VerifyNetwork | VerifyNetworkAlias;
@@ -35,9 +51,13 @@ export type NetworkAlias =
   | "base"
   | "base-sepolia"
   | "ethereum"
+  | "mainnet"
   | "arbitrum"
+  | "arbitrum-one"
   | "optimism"
+  | "op-mainnet"
   | "polygon"
+  | "polygon-pos"
   | "solana"
   | "solana-mainnet";
 

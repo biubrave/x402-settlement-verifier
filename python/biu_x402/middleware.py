@@ -381,9 +381,9 @@ class X402SellerGuard:
             body_canonical = _canonical_network(body.get("network"))
             resp_network = data.get("network")
             resp_canonical = _canonical_network(resp_network)
-            # Hosted x402 verifies Base and Base Sepolia only. Neither network
-            # nor native USDC identity may be inferred from the request.
-            network_ok = (body_canonical in ("eip155:8453", "eip155:84532")
+            # Hosted x402 verifies the six supported Circle-native EVM USDC networks.
+            # Neither network nor native USDC identity may be inferred from the request.
+            network_ok = (body_canonical in ("eip155:8453", "eip155:84532", "eip155:137", "eip155:42161", "eip155:10", "eip155:1")
                           and resp_canonical == body_canonical)
             token = ev.get("token")
             token_ok = (network_ok and isinstance(token, str)

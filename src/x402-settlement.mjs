@@ -1,7 +1,7 @@
 /* x402 settlement verifier. Read-only: checks that an x402 payment really settled
- * as a finalized Circle USDC transfer on Base / Base Sepolia, using a pool of
- * independent public RPC providers. Holds no keys, moves no funds, stores nothing.
- * Does not touch chain.mjs (the checkout verifier); same checks, x402-shaped input. */
+ * as a finalized Circle-native USDC transfer on Base, Base Sepolia, Polygon PoS,
+ * Arbitrum One, OP Mainnet or Ethereum, using a pool of independent public RPC
+ * providers. Holds no keys, moves no funds, stores nothing. */
 
 export const TRANSFER_TOPIC="0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 /* Circle USDC (FiatTokenV2) AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce). */
@@ -35,10 +35,61 @@ export const NETWORKS=Object.freeze({
       "https://84532.rpc.thirdweb.com",
       "https://base-sepolia-testnet.api.pocket.network"
     ])
+  }),
+  "eip155:137":Object.freeze({
+    name:"Polygon PoS",chainId:137n,
+    usdc:"0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
+    providers:Object.freeze([
+      "https://polygon-bor-rpc.publicnode.com",
+      "https://polygon.drpc.org",
+      "https://polygon.gateway.tenderly.co",
+      "https://137.rpc.thirdweb.com"
+    ])
+  }),
+  "eip155:42161":Object.freeze({
+    name:"Arbitrum One",chainId:42161n,
+    usdc:"0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+    providers:Object.freeze([
+      "https://arb1.arbitrum.io/rpc",
+      "https://arbitrum-one-rpc.publicnode.com",
+      "https://arbitrum.drpc.org",
+      "https://arbitrum.gateway.tenderly.co"
+    ])
+  }),
+  "eip155:10":Object.freeze({
+    name:"OP Mainnet",chainId:10n,
+    usdc:"0x0b2c639c533813f4aa9d7837caf62653d097ff85",
+    providers:Object.freeze([
+      "https://optimism-rpc.publicnode.com",
+      "https://optimism.drpc.org",
+      "https://optimism.gateway.tenderly.co",
+      "https://mainnet.optimism.io"
+    ])
+  }),
+  "eip155:1":Object.freeze({
+    name:"Ethereum",chainId:1n,
+    usdc:"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    providers:Object.freeze([
+      "https://ethereum-rpc.publicnode.com",
+      "https://eth.drpc.org",
+      "https://mainnet.gateway.tenderly.co",
+      "https://1.rpc.thirdweb.com"
+    ])
   })
 });
 /* x402 v1 used short names; v2 uses CAIP-2. Accept both. */
-const ALIASES=Object.freeze({"base":"eip155:8453","base-sepolia":"eip155:84532"});
+const ALIASES=Object.freeze({
+  "base":"eip155:8453",
+  "base-sepolia":"eip155:84532",
+  "polygon":"eip155:137",
+  "polygon-pos":"eip155:137",
+  "arbitrum":"eip155:42161",
+  "arbitrum-one":"eip155:42161",
+  "optimism":"eip155:10",
+  "op-mainnet":"eip155:10",
+  "ethereum":"eip155:1",
+  "mainnet":"eip155:1"
+});
 
 const ADDR=/^0x[0-9a-fA-F]{40}$/;
 const HASH=/^0x[0-9a-fA-F]{64}$/;
@@ -84,7 +135,7 @@ function seconds(v,label){
 export function networkKey(value){
   const key=ALIASES[value]??value;
   if(typeof key!=="string"||!Object.hasOwn(NETWORKS,key))
-    throw new Error("Unsupported network; use eip155:8453 or eip155:84532.");
+    throw new Error("Unsupported network; use eip155:8453, eip155:84532, eip155:137, eip155:42161, eip155:10 or eip155:1.");
   return key;
 }
 

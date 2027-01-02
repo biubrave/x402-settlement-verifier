@@ -1257,7 +1257,7 @@ class TestSellerGuard(unittest.TestCase):
     @mock.patch("biu_x402.middleware.biu_verify_payment")
     def test_hosted_base_assets_and_optional_top_level_fields(self, verify):
         tx = "0x" + "11" * 32
-        for network in ("eip155:8453", "base", "eip155:84532", "base-sepolia"):
+        for network in ("eip155:8453", "base", "eip155:84532", "base-sepolia", "eip155:137", "polygon", "polygon-pos", "eip155:42161", "arbitrum", "arbitrum-one", "eip155:10", "optimism", "op-mainnet", "eip155:1", "ethereum", "mainnet"):
             with self.subTest(network=network):
                 reply = self._hosted_reply(tx, network=network, boundBy="authorization")
                 reply["evidence"]["token"] = CIRCLE_USDC_BY_NETWORK[network].upper().replace("0X", "0x")
@@ -1266,7 +1266,7 @@ class TestSellerGuard(unittest.TestCase):
                 guard = X402SellerGuard(network, PAY_TO, "1000", authorizationNonce="0x" + "ab" * 32)
                 self.assertEqual(guard({"transaction": tx})["http_status"], 200)
                 self.assertEqual(guard({"transaction": tx})["http_status"], 409)
-        for network in ("eip155:1", "solana", "eip155:999999"):
+        for network in ("solana", "eip155:999999"):
             verify.return_value = self._hosted_reply(tx, network=network)
             guard = X402SellerGuard(network, PAY_TO, "1000")
             self.assertEqual(guard({"transaction": tx})["http_status"], 503, network)
@@ -1813,7 +1813,7 @@ class TestCli(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 cli.main(["--version"])
         self.assertEqual(cm.exception.code, 0)
-        self.assertIn("0.1.5", out.getvalue())
+        self.assertIn("0.1.6", out.getvalue())
 
     def test_no_command_prints_help(self):
         code, out, _ = self._run([])

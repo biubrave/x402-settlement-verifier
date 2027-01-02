@@ -19,9 +19,13 @@ export const CIRCLE_USDC_BY_NETWORK = Object.freeze({
   "base": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
   "base-sepolia": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
   "ethereum": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+  "mainnet": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
   "arbitrum": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+  "arbitrum-one": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
   "optimism": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
+  "op-mainnet": "0x0b2c639c533813f4aa9d7837caf62653d097ff85",
   "polygon": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
+  "polygon-pos": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
   "solana": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 });
 
@@ -30,9 +34,13 @@ export const NETWORK_ALIASES = Object.freeze({
   "base": "eip155:8453",
   "base-sepolia": "eip155:84532",
   "ethereum": "eip155:1",
+  "mainnet": "eip155:1",
   "arbitrum": "eip155:42161",
+  "arbitrum-one": "eip155:42161",
   "optimism": "eip155:10",
+  "op-mainnet": "eip155:10",
   "polygon": "eip155:137",
+  "polygon-pos": "eip155:137",
   "solana": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
   "solana-mainnet": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 });
