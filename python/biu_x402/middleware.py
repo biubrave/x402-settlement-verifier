@@ -29,7 +29,7 @@ import time
 from typing import Any, Callable, Dict, Mapping, Optional
 
 from .client import biu_verify_payment
-from .chains import _canonical_network
+from .chains import _canonical_network, _usdc_for
 
 __all__ = [
     "MemoryReplayStore",
@@ -375,17 +375,19 @@ class X402SellerGuard:
                 _is_valid_evm_tx_hash(ev_tx)
                 and _is_valid_evm_tx_hash(requested_tx)
                 and ev_tx.lower() == requested_tx.lower()
-                and (not isinstance(top_tx, str) or not top_tx
-                     or top_tx.lower() == ev_tx.lower())
+                and ("transaction" not in data or (_is_valid_evm_tx_hash(top_tx)
+                     and top_tx.lower() == ev_tx.lower()))
             )
             body_canonical = _canonical_network(body.get("network"))
             resp_network = data.get("network")
-            if resp_network is None or resp_network == "":
-                network_ok = True
-            else:
-                resp_canonical = _canonical_network(resp_network)
-                network_ok = (resp_canonical == body_canonical if resp_canonical is not None
-                              else resp_network == body.get("network"))
+            resp_canonical = _canonical_network(resp_network)
+            # Hosted x402 verifies Base and Base Sepolia only. Neither network
+            # nor native USDC identity may be inferred from the request.
+            network_ok = (body_canonical in ("eip155:8453", "eip155:84532")
+                          and resp_canonical == body_canonical)
+            token = ev.get("token")
+            token_ok = (network_ok and isinstance(token, str)
+                        and token.lower() == _usdc_for(body_canonical))
             if body_canonical is not None:
                 evm_network = body_canonical.startswith("eip155:")
             else:
@@ -410,7 +412,7 @@ class X402SellerGuard:
                     and isinstance(body.get("authorizationNonce"), str)
                     and data_nonce.lower() == body["authorizationNonce"].lower())
             )
-            if (data.get("boundBy") != binding or not tx_ok or not network_ok
+            if (data.get("boundBy") != binding or not tx_ok or not network_ok or not token_ok
                     or not pay_to_ok or not amount_ok or not payer_ok
                     or not from_known or not nonce_ok):
                 return {"verdict": "unavailable",

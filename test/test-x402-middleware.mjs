@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { usdcFor } from "../src/x402-chains.mjs";
 import {
   createMemoryReplayStore,
   createX402SellerGuard,
@@ -743,6 +744,8 @@ test("Fetch middleware: rejected -> 402, unavailable -> 503 (handler never runs)
 const hostedSettlement = {
   ok: true, schema: "biu-x402-settlement/v1", readOnly: true, stored: false, fundsMoved: false,
   ...settledByAmount(),
+  network: NETWORK,
+  evidence: { ...settledByAmount().evidence, token: usdcFor(NETWORK) },
 };
 
 test("hosted seller guard: require a read-only settlement with the requested binding before claim", async () => {
@@ -789,7 +792,7 @@ test("hosted verifier: HTTP 202 cannot settle or claim a replay key", async () =
 test("hosted verifier: maps envelope, treats non-200 / bad schema as unavailable (never rejected)", async () => {
   const okFetcher = async () => new Response(JSON.stringify({
     ...hostedSettlement, boundBy: "authorization",
-    evidence: { transaction: TX, from: PAYER, to: PAY_TO, amount: "1000", logIndex: "0x1" },
+    evidence: { transaction: TX, from: PAYER, to: PAY_TO, amount: "1000", logIndex: "0x1", token: usdcFor(NETWORK) },
   }), { status: 200, headers: { "content-type": "application/json" } });
   const verifyOk = createHostedX402Verifier({ fetcher: okFetcher });
   const r = await verifyOk({ expected: { network: NETWORK, payTo: PAY_TO, amount: "1000", authorizationNonce: NONCE }, transaction: TX });
@@ -895,6 +898,57 @@ test("seller guard: malformed nonce (configured or supplied) is rejected before 
 
 /* ---------- hosted response-to-request binding (review gap 2) ---------- */
 
+test("hosted guard refuses incomplete network, transaction and asset evidence without claiming", async () => {
+  const invalid = [
+    ["missing network", { network: undefined }],
+    ["null network", { network: null }],
+    ["empty network", { network: "" }],
+    ["numeric network", { network: 8453 }],
+    ["unknown network", { network: "eip155:999999" }],
+    ...[null, "", 123, false, [], {}, "0x" + "0".repeat(64)].map(transaction =>
+      ["invalid present transaction " + JSON.stringify(transaction), { transaction }]),
+    ...[undefined, null, "", 123, "0x" + "44".repeat(20), usdcFor("base-sepolia")].map(token =>
+      ["invalid token " + String(token), { evidence: { ...hostedSettlement.evidence, token } }]),
+  ];
+  for (const [label, override] of invalid) {
+    let claims = 0;
+    const guard = createX402SellerGuard({
+      mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000",
+      store: { claim() { claims++; return { claimed: true }; } },
+      fetcher: async () => Response.json({ ...hostedSettlement, ...override }),
+    });
+    const result = await guard({ transaction: TX });
+    assert.equal(result.httpStatus, 503, label);
+    assert.equal(result.verdict, "unavailable", label);
+    assert.equal(claims, 0, label);
+  }
+});
+
+test("hosted guard binds Base and Base Sepolia assets while preserving optional top-level fields", async () => {
+  for (const network of [NETWORK, "base", "eip155:84532", "base-sepolia"]) {
+    const reply = {
+      ...hostedSettlement, network, boundBy: "authorization",
+      evidence: { ...hostedSettlement.evidence, token: usdcFor(network).toUpperCase().replace("0X", "0x") },
+    };
+    // Official envelopes need not echo the authorization nonce; the event hash
+    // also remains sufficient when the optional top-level hash is absent.
+    const guard = createX402SellerGuard({
+      mode: "hosted", network, payTo: PAY_TO, amount: "1000", authorizationNonce: NONCE,
+      fetcher: async () => Response.json(reply),
+    });
+    assert.equal((await guard({ transaction: TX })).httpStatus, 200, network);
+    assert.equal((await guard({ transaction: TX })).httpStatus, 409, network);
+  }
+  for (const network of ["eip155:1", "solana", "eip155:999999"]) {
+    const guard = createX402SellerGuard({
+      mode: "hosted", network, payTo: PAY_TO, amount: "1000",
+      fetcher: async () => Response.json({ ...hostedSettlement, network }),
+    });
+    assert.equal((await guard({ transaction: TX })).httpStatus, 503, network);
+    assert.equal(guard.store.size(), 0, network);
+  }
+});
+
 test("hosted verifier rejects settled responses that do not bind to the requested terms", async () => {
   const otherTx = "0x" + "dd".repeat(32);
   const otherPayTo = "0x" + "33".repeat(20);
@@ -986,6 +1040,7 @@ test("hosted verifier: authorization mode checks evidence.from and any top-level
   const authSettled = {
     ok: true, schema: "biu-x402-settlement/v1", readOnly: true, stored: false, fundsMoved: false,
     ...settledAuthorization(),
+    network: NETWORK,
   };
   const make = reply => createX402SellerGuard({
     mode: "hosted", network: NETWORK, payTo: PAY_TO, amount: "1000", authorizationNonce: NONCE,

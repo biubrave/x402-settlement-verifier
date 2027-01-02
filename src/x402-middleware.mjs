@@ -16,7 +16,7 @@
  * hosted read-only endpoint, then enforces idempotency in the replay store. */
 
 import { verifySettlement } from "./x402-settlement.mjs";
-import { canonicalNetwork } from "./x402-chains.mjs";
+import { canonicalNetwork, usdcFor } from "./x402-chains.mjs";
 
 export const HOSTED_VERIFY_URL = "https://api.usebiu.com/v1/x402/verify";
 
@@ -214,13 +214,16 @@ export function createHostedX402Verifier({
       const txOk = isValidEvmTxHash(evidence?.transaction)
         && isValidEvmTxHash(requestedTx)
         && evidence.transaction.toLowerCase() === requestedTx.toLowerCase()
-        && (typeof data.transaction !== "string" || !data.transaction
-          || data.transaction.toLowerCase() === evidence.transaction.toLowerCase());
+        && (!("transaction" in data) || (isValidEvmTxHash(data.transaction)
+          && data.transaction.toLowerCase() === evidence.transaction.toLowerCase()));
       const bodyCanonical = canonicalNetwork(body.network);
-      const respCanonical = data.network == null || data.network === "" ? undefined : canonicalNetwork(data.network);
-      const networkOk = respCanonical === undefined
-        ? true
-        : (respCanonical !== null ? respCanonical === bodyCanonical : data.network === body.network);
+      const respCanonical = canonicalNetwork(data.network);
+      // The hosted x402 schema currently verifies Base and Base Sepolia only.
+      // Never infer a missing network or accept a different asset as USDC.
+      const networkOk = (bodyCanonical === "eip155:8453" || bodyCanonical === "eip155:84532")
+        && respCanonical === bodyCanonical;
+      const tokenOk = networkOk && typeof evidence?.token === "string"
+        && evidence.token.toLowerCase() === usdcFor(bodyCanonical);
       const evmNetwork = bodyCanonical !== null ? bodyCanonical.startsWith("eip155:") : /^eip155:/i.test(String(body.network));
       const sameAddress = (a, b) => (typeof a === "string" && typeof b === "string" && a !== "" && b !== ""
         && (evmNetwork ? a.toLowerCase() === b.toLowerCase() : a === b));
@@ -231,7 +234,7 @@ export function createHostedX402Verifier({
       const nonceOk = data.authorizationNonce == null
         || (typeof data.authorizationNonce === "string" && typeof body.authorizationNonce === "string"
           && data.authorizationNonce.toLowerCase() === body.authorizationNonce.toLowerCase());
-      if (data.boundBy !== binding || !txOk || !networkOk || !payToOk || !amountOk || !payerOk || !fromKnown || !nonceOk) {
+      if (data.boundBy !== binding || !txOk || !networkOk || !tokenOk || !payToOk || !amountOk || !payerOk || !fromKnown || !nonceOk) {
         return { verdict: "unavailable", reason: "Missing or inconsistent hosted settlement evidence." };
       }
     }
