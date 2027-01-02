@@ -65,7 +65,7 @@ function fetcherFor(nodes,{defaultNode=null}={}){
         result=n.mined?{transactionHash:HASH,blockHash:BLOCK_HASH,blockNumber:hex(n.height),
           status:n.status,logs:n.logs}:null;break;
       case "eth_getBlockByNumber":
-        result=params[0]==="finalized"?{number:hex(n.finalized)}
+        result=params[0]==="finalized"?{number:hex(n.finalized),hash:BLOCK_HASH}
           :{hash:BLOCK_HASH,number:hex(n.height),timestamp:hex(n.timestamp)};break;
       default:throw new Error("unexpected "+method);
     }
@@ -113,7 +113,7 @@ test("settled: first two agreeing providers form the quorum; request carries UA 
 test("pending: mined but not finalized, or not mined yet",async()=>{
   let r=await verifySettlement({expected,transaction:HASH},{fetcher:allNodes({finalized:99}).fetcher,log:silent});
   assert.equal(r.verdict,"pending");
-  assert.equal(r.reason,"Included in block #100 but not finalized yet (about 13 minutes on Base).");
+  assert.equal(r.reason,"Included in block #100 but not finalized yet; timing depends on the network.");
   r=await verifySettlement({expected,transaction:HASH},{fetcher:allNodes({mined:false}).fetcher,log:silent});
   assert.equal(r.verdict,"pending");
   assert.equal(r.reason,"Transaction not found or not yet mined.");

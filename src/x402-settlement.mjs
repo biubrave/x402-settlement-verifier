@@ -102,7 +102,7 @@ const DEFAULT_LIMITS=Object.freeze({
   timeoutMs:8000,          // per RPC call
   budgetMs:15000,          // whole verification, including retries
   concurrency:3,           // provider attempts in flight at once
-  maxAttempts:8,           // total provider attempts, including retries (<= 40 RPC calls)
+  maxAttempts:8,           // <= 40 observation calls, plus up to two common-finality lookups
   maxAttemptsPerProvider:2 // one bounded retry per provider
 });
 const SETTLED_REASON="Finalized Circle USDC transfer matches the expected payment.";
@@ -122,6 +122,11 @@ function txHash(v){
 function quantity(hex,label){
   if(typeof hex!=="string"||!HEX.test(hex))throw new Error("Bad RPC "+label);
   return BigInt(hex);
+}
+function blockIdentity(block,label){
+  if(typeof block?.hash!=="string"||!HASH.test(block.hash)||/^0x0{64}$/i.test(block.hash))
+    throw new RpcFailure("finality","Invalid RPC "+label+" hash");
+  return {height:quantity(block.number,label+" height"),hash:lower(block.hash)};
 }
 function topicAddress(t){
   return DATA32.test(t||"")&&t.slice(2,26)==="0".repeat(24)?"0x"+t.slice(-40).toLowerCase():null;
@@ -264,6 +269,8 @@ async function observe(url,net,hash,fetcher,options){
 function analyze(snap,net,exp,payer,hash){
   if(!snap)return {verdict:"pending",reason:"Transaction not found or not yet mined."};
   const {tx,receipt,block,finalized}=snap;
+  const finality=blockIdentity(finalized,"finalized block");
+  blockIdentity(block,"receipt block");
   if(lower(tx?.hash)!==hash||lower(receipt?.transactionHash)!==hash||
      !HASH.test(receipt?.blockHash||"")||
      lower(tx?.blockHash)!==lower(receipt.blockHash)||
@@ -272,12 +279,21 @@ function analyze(snap,net,exp,payer,hash){
      quantity(block?.number,"block number")!==quantity(receipt.blockNumber,"block number"))
     throw new Error("RPC block or hash mismatch");
   const height=quantity(receipt.blockNumber,"block height"),
-    finalizedHeight=quantity(finalized?.number,"finalized height"),
+    finalizedHeight=finality.height,
     ts=quantity(block.timestamp,"block timestamp");
   if(ts>BigInt(Math.floor(Date.now()/1000)+120))throw new Error("Future block timestamp");
+  if(finalizedHeight===height&&finality.hash!==lower(receipt.blockHash))
+    return {verdict:"contradictory",reason:DISAGREE_REASON};
+  if(receipt.status!=="0x0"&&receipt.status!=="0x1")throw new Error("Invalid RPC receipt status");
   if(finalizedHeight<height)
-    return {verdict:"pending",reason:"Included in block #"+height+" but not finalized yet (about 13 minutes on Base)."};
-  if(receipt.status!=="0x1")return {verdict:"rejected",reason:"Transaction reverted."};
+    return {verdict:"pending",reason:"Included in block #"+height+" but not finalized yet; timing depends on the network."};
+  const rejected=(reason,transfers=[],authorizationUsedCount=null)=>({
+    verdict:"rejected",reason,fingerprint:JSON.stringify({
+      reason,blockTimestamp:ts.toString(),authorizationUsedCount,
+      transfers:transfers.map(m=>JSON.stringify({...m,amount:m.amount.toString()})).sort()
+    })
+  });
+  if(receipt.status==="0x0")return rejected("Transaction reverted.");
   if(!Array.isArray(receipt.logs))throw new Error("Missing event logs");
   const matches=[];
   for(const log of receipt.logs){
@@ -295,14 +311,14 @@ function analyze(snap,net,exp,payer,hash){
     matches.push({from,to,amount:BigInt(log.data),logIndex});
   }
   if(matches.length===0)
-    return {verdict:"rejected",reason:"No Circle USDC transfer to payTo"+(payer?" from this payer":"")+" in this transaction."};
+    return rejected("No Circle USDC transfer to payTo"+(payer?" from this payer":"")+" in this transaction.");
   if(matches.length>1)
-    return {verdict:"rejected",reason:"More than one matching USDC transfer; ambiguous."};
+    return rejected("More than one matching USDC transfer; ambiguous.",matches);
   const m=matches[0];
   if(m.amount!==exp.amount)
-    return {verdict:"rejected",reason:"Transferred "+m.amount+" units, "+(m.amount<exp.amount?"less":"more")+" than the expected "+exp.amount+"."};
+    return rejected("Transferred "+m.amount+" units, "+(m.amount<exp.amount?"less":"more")+" than the expected "+exp.amount+".",matches);
   if((exp.notBefore!==null&&ts<exp.notBefore)||(exp.notAfter!==null&&ts>exp.notAfter))
-    return {verdict:"rejected",reason:"Transfer is outside the expected time window."};
+    return rejected("Transfer is outside the expected time window.",matches);
   if(exp.authorizationNonce){
     const used=receipt.logs.filter(log=>
       lower(log?.address)===net.usdc&&log.removed!==true&&Array.isArray(log.topics)&&
@@ -311,7 +327,7 @@ function analyze(snap,net,exp,payer,hash){
       lower(log.transactionHash)===hash&&lower(log.blockHash)===lower(receipt.blockHash)&&
       (log.blockNumber===undefined||quantity(log.blockNumber,"log block")===height));
     if(used.length!==1)
-      return {verdict:"rejected",reason:"No unique Circle USDC AuthorizationUsed event for the supplied authorizationNonce and payer in this transaction."};
+      return rejected("No unique Circle USDC AuthorizationUsed event for the supplied authorizationNonce and payer in this transaction.",matches,used.length);
   }
   const evidence={
     transaction:hash,blockNumber:height.toString(),blockHash:lower(receipt.blockHash),
@@ -337,13 +353,50 @@ async function runQuorum(pool,net,exp,payer,hash,fetcher,limits){
   let totalAttempts=0;
   let decision=null;
 
-  const decide=()=>{
+  const decide=async()=>{
     if(successes.length<QUORUM)return null;
     const ordered=[...successes].sort((a,b)=>a.index-b.index);
     const first=ordered[0];
     const observations=()=>ordered.map(item=>({provider:pool[item.index],verdict:item.value.verdict}));
+    if(ordered.some(a=>ordered.some(b=>a.value.finality&&b.value.finality&&
+       a.value.finality.height===b.value.finality.height&&
+       a.value.finality.hash!==b.value.finality.hash)))
+      return {verdict:"contradictory",reason:DISAGREE_REASON,observations:observations()};
     if(ordered.some(item=>item.value.verdict!==first.value.verdict))
       return {verdict:"contradictory",reason:DISAGREE_REASON,observations:observations()};
+    const mined=ordered.filter(item=>item.value.receiptBlock);
+    if(mined.some(item=>item.value.receiptBlock.height!==mined[0].value.receiptBlock.height||
+       item.value.receiptBlock.hash!==mined[0].value.receiptBlock.hash))
+      return {verdict:"contradictory",reason:DISAGREE_REASON,observations:observations()};
+    if(first.value.verdict==="contradictory")
+      return {verdict:"contradictory",reason:first.value.reason,observations:observations()};
+    if(["settled","rejected"].includes(first.value.verdict)){
+      /* A lagging finalized head is normal. Compare the higher observer's
+       * canonical block at the lower finalized height, never the two heights' hashes.
+       * Keep these observers: missing evidence is unavailable, not a reason to shop. */
+      const low=ordered.reduce((a,b)=>a.value.finality.height<b.value.finality.height?a:b);
+      for(const high of ordered.filter(item=>item.value.finality.height>low.value.finality.height)){
+        const remaining=deadline-Date.now();
+        if(remaining<=0)return {verdict:"unavailable",reason:UNAVAILABLE_REASON};
+        const controller=new AbortController();
+        let timer;
+        try{
+          const anchor=blockIdentity(await Promise.race([
+            rpc(pool[high.index],"eth_getBlockByNumber",["0x"+low.value.finality.height.toString(16),false],fetcher,
+              {timeoutMs:Math.min(limits.timeoutMs,remaining),signal:controller.signal}),
+            new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new RpcFailure("timeout","Common finality lookup timed out"));},Math.min(limits.timeoutMs,remaining));})
+          ]),"common finalized block");
+          if(anchor.height!==low.value.finality.height)throw new RpcFailure("finality","Common finalized height mismatch");
+          if(anchor.hash!==low.value.finality.hash||
+             (anchor.height===high.value.receiptBlock.height&&anchor.hash!==high.value.receiptBlock.hash))
+            return {verdict:"contradictory",reason:DISAGREE_REASON,observations:observations()};
+        }catch{
+          return {verdict:"unavailable",reason:UNAVAILABLE_REASON};
+        }finally{clearTimeout(timer);controller.abort();}
+      }
+    }
+    if(first.value.verdict==="rejected"&&ordered.some(item=>item.value.fingerprint!==first.value.fingerprint))
+      return {verdict:"contradictory",reason:DIFFERENT_DATA_REASON,observations:observations()};
     if(first.value.verdict!=="settled")
       return {verdict:first.value.verdict,reason:first.value.reason};
     if(ordered.some(item=>item.value.fingerprint!==first.value.fingerprint))
@@ -367,6 +420,10 @@ async function runQuorum(pool,net,exp,payer,hash,fetcher,limits){
       try{
         const snapshot=await observe(pool[index],net,hash,fetcher,{timeoutMs:limits.timeoutMs,signal:controller.signal});
         const value=analyze(snapshot,net,exp,payer,hash);
+        if(snapshot){
+          value.finality=blockIdentity(snapshot.finalized,"finalized block");
+          value.receiptBlock=blockIdentity(snapshot.block,"receipt block");
+        }
         entry.result={ok:true,value,elapsedMs:Date.now()-t0};
       }catch(error){
         const failure=error instanceof RpcFailure?error:new RpcFailure("error",String(error?.message||"Verification failed."));
@@ -409,7 +466,7 @@ async function runQuorum(pool,net,exp,payer,hash,fetcher,limits){
           queue.push(index);
       }
     }
-    decision=decide();
+    decision=await decide();
   }
 
   const cancelled=decision!==null;

@@ -50,7 +50,7 @@ function fetcherFor(nodes) {
           status: "0x1", logs: [log] }; break;
       case "eth_getBlockByNumber":
         result = params[0] === "finalized"
-          ? { number: hex(200) }
+          ? { number: hex(200), hash: BLOCK_HASH }
           : { hash: BLOCK_HASH, number: hex(100), timestamp: hex(Math.floor(Date.now() / 1000) - 600) };
         break;
       default: throw new Error("unexpected " + method);

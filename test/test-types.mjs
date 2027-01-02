@@ -184,7 +184,7 @@ test("declared union literals stay in sync with runtime verdicts", async () => {
       eth_chainId: "0x14a34",
       eth_getTransactionByHash: { hash: tx, blockHash, blockNumber: "0x64" },
       eth_getTransactionReceipt: { transactionHash: tx, blockHash, blockNumber: "0x64", status: "0x1", logs: [log] },
-      eth_getBlockByNumber: params?.[0] === "finalized" ? { number: "0xc8" }
+      eth_getBlockByNumber: params?.[0] === "finalized" ? { number: "0xc8", hash: blockHash }
         : { hash: blockHash, number: "0x64", timestamp: "0x" + (now - 600).toString(16) },
     }[method];
     return { ok: true, status: 200, json: async () => ({ jsonrpc: "2.0", id: 1, result }) };

@@ -26,7 +26,7 @@ function fetcher() {
       eth_chainId: hex(84532),
       eth_getTransactionByHash: { hash: HASH, blockHash: BLOCK_HASH, blockNumber: hex(100) },
       eth_getTransactionReceipt: { transactionHash: HASH, blockHash: BLOCK_HASH, blockNumber: hex(100), status: "0x1", logs: [log] },
-      eth_getBlockByNumber: params?.[0] === "finalized" ? { number: hex(200) }
+      eth_getBlockByNumber: params?.[0] === "finalized" ? { number: hex(200), hash: BLOCK_HASH }
         : { hash: BLOCK_HASH, number: hex(100), timestamp: hex(Math.floor(Date.now() / 1000) - 600) }
     }[method];
     return { ok: true, status: 200, json: async () => ({ jsonrpc: "2.0", id: 1, result }) };

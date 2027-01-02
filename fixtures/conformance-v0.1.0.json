@@ -21,6 +21,8 @@
     "blockTimestampDec": "1798182776",
     "finalizedBlock": "0x48c53ff",
     "finalizedBlockDec": "76305407",
+    "finalizedBlockHash": "0xefd73832bcc5910d22d11697fceacd626308e776dfe9e064b251103694e496dc",
+    "finalizedHashVerifiedAt": "2027-01-02",
     "usdcContract": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
     "authorizationUsedEventId": "0x6bfdb4197b545999a38e90e02370c69d85d351f2e6fb558a0cc9a4e3c7336eec#0x24",
     "transferEventId": "0x6bfdb4197b545999a38e90e02370c69d85d351f2e6fb558a0cc9a4e3c7336eec#0x25"
@@ -78,7 +80,8 @@
       "timestamp": "0x6b2e1778"
     },
     "eth_getBlockByNumber_finalized": {
-      "number": "0x48c53ff"
+      "number": "0x48c53ff",
+      "hash": "0xefd73832bcc5910d22d11697fceacd626308e776dfe9e064b251103694e496dc"
     }
   },
   "fixtures": [
