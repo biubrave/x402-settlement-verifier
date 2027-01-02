@@ -1,10 +1,14 @@
 name: Live Public Conformance Monitor
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && 'manual' || github.event.schedule == '17 */6 * * *' && 'primary schedule' || github.event.schedule == '23 * * * *' && 'hourly fallback schedule' || 'unknown trigger' }} | run ${{ github.run_number }}
 
-# Read-only public conformance probe against https://api.usebiu.com using the
-# pinned Base Sepolia historical fixture. Zero funds, zero keys, zero secrets.
+# Read-only public conformance against a pinned historical Base Sepolia fixture.
+# The hourly schedule adds probe opportunities on the same GitHub scheduler.
+# Neither schedule guarantees exact start times or independent availability.
 on:
   schedule:
     - cron: "17 */6 * * *"
+    - cron: "23 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -20,86 +24,6 @@ jobs:
         with:
           node-version: "24"
       - name: Verify live api.usebiu.com read-only conformance
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const assert = require("node:assert/strict");
-            const fixture = JSON.parse(fs.readFileSync("fixtures/conformance-v0.1.0.json", "utf8"));
-            const authCase = fixture.fixtures.find(f => f.id.includes("authorization"));
-            assert.ok(authCase, "missing authorization fixture");
-            const exp = authCase.input.expected;
-            const tx = authCase.input.transaction;
-
-            async function callJson(url, init) {
-              const r = await fetch(url, {
-                ...init,
-                headers: { "content-type": "application/json", "user-agent": "biu-live-conformance-monitor/1.0", ...(init?.headers || {}) }
-              });
-              const body = await r.json();
-              return { status: r.status, cfRay: r.headers.get("cf-ray"), body };
-            }
-
-            (async () => {
-              const health = await callJson("https://api.usebiu.com/health");
-              assert.equal(health.status, 200);
-              assert.equal(health.body.ok, true);
-              assert.equal(health.body.mode, "read-only");
-              assert.equal(health.body.fundsMoved, false);
-
-              const settled = await callJson("https://api.usebiu.com/v1/x402/verify", {
-                method: "POST",
-                body: JSON.stringify({
-                  network: exp.network,
-                  payTo: exp.payTo,
-                  amount: exp.amount,
-                  payer: exp.payer,
-                  authorizationNonce: exp.authorizationNonce,
-                  transaction: tx
-                })
-              });
-              assert.equal(settled.status, 200);
-              assert.equal(settled.body.verdict, "settled");
-              assert.equal(settled.body.boundBy, "authorization");
-              assert.equal(settled.body.fundsMoved, false);
-              assert.ok(Array.isArray(settled.body.evidence?.providers) && settled.body.evidence.providers.length >= 2);
-
-              const rejected = await callJson("https://api.usebiu.com/v1/x402/verify", {
-                method: "POST",
-                body: JSON.stringify({
-                  network: exp.network,
-                  payTo: exp.payTo,
-                  amount: String(BigInt(exp.amount) + 1n),
-                  payer: exp.payer,
-                  transaction: tx
-                })
-              });
-              assert.equal(rejected.status, 200);
-              assert.equal(rejected.body.verdict, "rejected");
-              assert.equal(rejected.body.reasonCode, "amount_mismatch");
-              assert.equal(rejected.body.evidence?.amount, exp.amount);
-              assert.ok(Array.isArray(rejected.body.evidence?.providers) && rejected.body.evidence.providers.length >= 2);
-
-              const zero = await callJson("https://api.usebiu.com/v1/x402/verify", {
-                method: "POST",
-                body: JSON.stringify({
-                  network: exp.network,
-                  payTo: exp.payTo,
-                  amount: exp.amount,
-                  transaction: "0x" + "0".repeat(64)
-                })
-              });
-              assert.equal(zero.status, 400);
-              assert.equal(zero.body.code, "BAD_REQUEST");
-
-              console.log(JSON.stringify({
-                ok: true,
-                checkedAt: new Date().toISOString(),
-                healthRay: health.cfRay,
-                settledRay: settled.cfRay,
-                rejectedRay: rejected.cfRay,
-                zeroRay: zero.cfRay,
-                blockNumber: settled.body.evidence.blockNumber,
-                finalizedHeight: settled.body.evidence.finalizedHeight
-              }, null, 2));
-            })().catch(err => { console.error(err); process.exit(1); });
-          '
+        env:
+          MONITOR_CRON: ${{ github.event.schedule }}
+        run: node scripts/live-conformance-monitor.mjs
