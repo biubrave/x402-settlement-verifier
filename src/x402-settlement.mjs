@@ -51,19 +51,20 @@ export const NETWORKS=Object.freeze({
     usdc:"0xaf88d065e77c8cc2239327c5edb3a432268e5831",
     providers:Object.freeze([
       "https://arb1.arbitrum.io/rpc",
-      "https://arbitrum-one-rpc.publicnode.com",
-      "https://arbitrum.drpc.org",
-      "https://arbitrum.gateway.tenderly.co"
+      "https://arbitrum-one.public.blastapi.io",
+      "https://rpc.nodeflare.app/arb/public",
+      "https://public-arb-mainnet.fastnode.io",
+      "https://arbitrum.drpc.org"
     ])
   }),
   "eip155:10":Object.freeze({
     name:"OP Mainnet",chainId:10n,
     usdc:"0x0b2c639c533813f4aa9d7837caf62653d097ff85",
     providers:Object.freeze([
-      "https://optimism-rpc.publicnode.com",
-      "https://optimism.drpc.org",
+      "https://mainnet.optimism.io",
+      "https://public-op-mainnet.fastnode.io",
       "https://optimism.gateway.tenderly.co",
-      "https://mainnet.optimism.io"
+      "https://optimism.drpc.org"
     ])
   }),
   "eip155:1":Object.freeze({

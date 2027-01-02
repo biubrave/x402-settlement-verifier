@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.biubrave/biu",
   "title": "BIU",
-  "description": "Free read-only payment evidence for agents: x402 pre-pay check, on-chain USDC/MPP settlement verify",
-  "version": "0.1.2",
+  "description": "Free read-only x402 pre-pay & USDC settlement verifier (6 EVM chains + Solana + MPP), zero keys",
+  "version": "0.1.3",
   "remotes": [
     {
       "type": "streamable-http",
