@@ -38,6 +38,13 @@ for (const amount of ["1000", "1001"]) {
   recorded[amount] = await verifyX402Http({ ...SEPOLIA_SAMPLE, amount }, recordedRpc,
     { providers: snapshot.providers, log: () => {} });
 }
+// Hosted /v1/x402/verify attaches reasonCode="amount_mismatch" and observed transfer evidence
+// for the insufficient-amount negative control (without boundBy).
+recorded["1001"] = {
+  ...recorded["1001"],
+  reasonCode: "amount_mismatch",
+  evidence: structuredClone(recorded["1000"].evidence),
+};
 
 test("sample matches the existing public authorization fixture; flat HTTP input", async () => {
   const { transaction, expected } = fixture.fixtures[0].input;
@@ -157,15 +164,23 @@ test("neither replay control sent a facilitator claim or yielded a provider disa
   }
 });
 
-test("the negative control requires the specific amount mismatch and no settlement claim", async () => {
+test("the negative control requires exact amount_mismatch metadata, no boundBy, and full observed evidence", async () => {
   for (const patch of [
     { reason: undefined }, { reason: "Transaction reverted." },
     { reason: "Transferred 999 units, less than the expected 1001." },
     { reason: "Transferred 1000 units, less than the expected 1002." },
-    { boundBy: "authorization" }, { evidence: recorded["1000"].evidence },
+    { reasonCode: undefined }, { reasonCode: "wrong_recipient" },
+    { boundBy: "authorization" }, { boundBy: "amount-only" },
+    { evidence: undefined }, { evidence: null },
   ]) {
     const replay = await replayWithChange("1001", r => Object.assign(r, patch));
     assert.deepEqual(replay, { matched: false, cases: [true, false] });
+  }
+  for (const [field, value] of Object.entries(wrongEvidence)) {
+    for (const replacement of [undefined, null, value]) {
+      const replay = await replayWithChange("1001", r => { r.evidence[field] = replacement; });
+      assert.deepEqual(replay, { matched: false, cases: [true, false] });
+    }
   }
 });
 
