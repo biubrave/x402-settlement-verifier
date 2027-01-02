@@ -231,7 +231,7 @@ def paid_arbitrum(request: Request):
     return seller_gate("arbitrum-one", request)
 ```
 
-Status mapping matches the middleware: settled → 200, `rejected` → 402, `replayed` → 409, `pending`/`unavailable`/`contradictory` → 503. `MemoryReplayStore` is single-process only — production needs a durable store with an atomic unique constraint (see below). A runnable offline version of this multi-chain gate (injected verifier, zero network) is [`python/examples/multichain_quickstart.py`](examples/multichain_quickstart.py).
+Status mapping matches the middleware: settled → 200, `rejected` → 402, `replayed` → 409, `pending`/`unavailable`/`contradictory` → 503. `MemoryReplayStore` is single-process only — production needs a durable store with an atomic unique constraint (see above). A runnable offline version of this multi-chain gate (injected verifier, zero network) is [`python/examples/multichain_quickstart.py`](examples/multichain_quickstart.py).
 
 ## Agent-framework adapters
 
