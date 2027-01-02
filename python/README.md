@@ -96,6 +96,29 @@ The live API rejects `method: "HEAD"` with HTTP 400 (`method must be GET or POST
 
 All three helpers fail **closed**: a non-200 status, malformed JSON or a transport error raises `BiuClientError` instead of reporting success.
 
+### `fundsMoved: false` and the flat verify body
+
+The hosted settlement-verifier envelope carries `readOnly: true` and `fundsMoved: false`. These describe **the verification call itself**: the call is read-only and moved no caller funds. They do **not** mean that no on-chain transfer occurred — `verdict: "settled"` together with `evidence` reports the observed finalized Circle-native USDC transfer. Use `verdict`, `boundBy` and `evidence` to assess the transfer, and never use `fundsMoved` to decide whether to pay again.
+
+The hosted endpoints take a **flat JSON body**: `network`, `payTo` and `amount` sit at the top level next to `transaction` / `paymentResponse` — for example `POST https://api.usebiu.com/v1/x402/verify` with `{"network": "eip155:8453", "payTo": "0x…", "amount": "1000", "transaction": "0x…"}`. `biu_verify_payment(payload)` sends exactly this flat shape. (The local JS library differs: `verifySettlement({ expected: { … }, transaction })` nests the terms under `expected`. The Python `X402SellerGuard` flattens them for you when it calls the hosted verifier, so its callers never hand-craft a body.)
+
+## Supported networks (6 Circle-native EVM USDC chains + Solana)
+
+| Chain | CAIP-2 `network` id | Accepted aliases |
+|---|---|---|
+| Base | `eip155:8453` | `base` |
+| Base Sepolia | `eip155:84532` | `base-sepolia` |
+| Polygon PoS | `eip155:137` | `polygon`, `polygon-pos` |
+| Arbitrum One | `eip155:42161` | `arbitrum`, `arbitrum-one` |
+| OP Mainnet | `eip155:10` | `optimism`, `op-mainnet` |
+| Ethereum | `eip155:1` | `ethereum`, `mainnet` |
+| Solana mainnet | `solana:…` (exposed as `biu_x402.chains.SOLANA_MAINNET`) | `solana`, `solana-mainnet` |
+
+- **Exact Circle-native USDC enforced per chain.** The asset is matched against `CIRCLE_USDC_BY_NETWORK` for the canonical network: on EVM the official Circle-native USDC contract is compared case-insensitively, on Solana the official Circle USDC mint is compared case-sensitively and base58-validated to exactly 32 bytes. Bridged `USDC.e` and look-alike contracts are rejected with `UNSUPPORTED_ASSET` — a USDC contract from another chain is not Circle-native USDC here either.
+- **Cross-alias canonicalization.** Every alias resolves to its CAIP-2 id (the Python counterpart of the JS `canonicalNetwork()` is `biu_x402.chains._canonical_network`, wrapped as `canonical_chain_id()` in the runnable example and surfaced through `build_replay_key` / `normalize_stored_replay_key`) *before* policy checks, replay-key construction and hosted-response binding. `polygon-pos` and `eip155:137` are therefore the same network everywhere: a transfer claimed under one spelling is `replayed` (HTTP 409) under every other spelling, with one canonical `tx:<CAIP-2 id>:<tx>:<logIndex>` key. Unknown networks fail closed (the buyer guard answers `UNSUPPORTED_NETWORK`); custom network strings in stored replay keys keep their spelling.
+- **Default policy is Base-only.** `inspect_x402_challenge` allows `eip155:8453` unless you opt in with `allowed_networks` (aliases welcome: `allowed_networks=["eip155:8453", "polygon-pos", "arbitrum-one"]`).
+- **Scope per surface.** Hosted settlement verification (`biu_verify_payment` and the seller guard's default verifier) covers the six Circle-native EVM USDC networks above; the buyer guard additionally inspects Solana challenges. Solana `payTo` / asset values are never lower-cased.
+
 ## Buyer guard (inspect a 402 before signing)
 
 ```python
@@ -169,6 +192,47 @@ app = ASGIReplayGuardMiddleware(
 
 Reads the `PAYMENT-RESPONSE` / `X-PAYMENT-RESPONSE` header, enforces the replay guard, and only forwards to your app on a first `settled` claim (injecting `scope["x402Evidence"]`). `rejected` → 402, `replayed` → 409, `pending`/`unavailable`/`contradictory` → 503.
 
+### Multi-chain seller gate (FastAPI / Starlette, shared replay protection)
+
+One guard per chain, **one shared replay store**: because replay keys canonicalize the network (`polygon-pos` → `eip155:137`, `arbitrum-one` → `eip155:42161`), a finalized transfer cannot be claimed twice — whichever alias spelling of its chain the proof arrives through. Without `verify=` each guard uses the hosted read-only verifier; pass `verify=` only to inject a custom verifier (tests, offline demos).
+
+```python
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from biu_x402 import MemoryReplayStore, X402SellerGuard, get_proof_from_headers
+
+app = FastAPI()
+PAY_TO, AMOUNT = "0x…payTo…", "1000"
+store = MemoryReplayStore()            # ONE store shared by every chain gate
+gates = {                              # one gate per supported chain, aliases welcome
+    network: X402SellerGuard(network, PAY_TO, AMOUNT, replay_store=store)
+    for network in ("eip155:8453", "polygon-pos", "arbitrum-one")
+}
+
+def seller_gate(chain: str, request: Request):
+    """Verify the proof on `chain` and atomically claim its replay key once."""
+    result = gates[chain].guard(get_proof_from_headers(request.headers) or {})
+    if not result["ok"]:
+        return JSONResponse(status_code=result["http_status"],
+                            content={"verdict": result["verdict"], "reason": result.get("reason")})
+    return {"released": True, "chain": chain, "evidence": result["evidence"]}
+
+@app.post("/paid/base")        # sync handlers: the hosted verify call is blocking
+def paid_base(request: Request):
+    return seller_gate("eip155:8453", request)
+
+@app.post("/paid/polygon")
+def paid_polygon(request: Request):
+    return seller_gate("polygon-pos", request)
+
+@app.post("/paid/arbitrum")
+def paid_arbitrum(request: Request):
+    return seller_gate("arbitrum-one", request)
+```
+
+Status mapping matches the middleware: settled → 200, `rejected` → 402, `replayed` → 409, `pending`/`unavailable`/`contradictory` → 503. `MemoryReplayStore` is single-process only — production needs a durable store with an atomic unique constraint (see below). A runnable offline version of this multi-chain gate (injected verifier, zero network) is [`python/examples/multichain_quickstart.py`](examples/multichain_quickstart.py).
+
 ## Agent-framework adapters
 
 ```python
@@ -176,6 +240,14 @@ from biu_x402 import create_agent_tools
 
 tools = create_agent_tools()          # [{"name", "description", "schema", "handler"}, …]
 # Wire into LangChain / CrewAI / OpenAI Agents SDK / PydanticAI in a few lines.
+```
+
+## Runnable examples
+
+[`python/examples/multichain_quickstart.py`](examples/multichain_quickstart.py) is a fully offline runnable demo of the multi-chain model above — `canonical_chain_id()` alias resolution across all six EVM networks, `inspect_x402_challenge()` pre-pay guard blocks (over-cap price, non-Circle asset) and the multi-chain `X402SellerGuard` replay behaviour via an injected offline verifier:
+
+```bash
+PYTHONPATH=python python3 python/examples/multichain_quickstart.py    # exits 0 when every check passes
 ```
 
 ## Tests
