@@ -89,11 +89,13 @@ curl -sS -X POST https://api.usebiu.com/v1/x402/verify \
   -d '{"network":"eip155:137","payTo":"0x000000000000000000000000000000000000dEaD","amount":"1000","payer":"0x5c2ff2126359b7acdd73b49b744508d4672875af","transaction":"0x00000000000000000000000000000000000000000000000000000000000000ab"}'
 ```
 
-HTTP 200 means the check ran; inspect the top-level `verdict`. A settled response carries
-`boundBy`, `evidence.token` (the observed Circle-native USDC contract, so a bridged `USDC.e`
-transfer can be detected by token mismatch), `finalizedHeight` and `providers`. Non-200 or an
-unexpected envelope means "check not completed" — preserve the unknown state, do not repay.
-`pending` / `unavailable` / `contradictory` are observed verdicts, not failed payments.
+HTTP 200 means the check ran; inspect the top-level `verdict`. A `settled` response carries
+`boundBy`, `evidence.token` (the observed Circle-native USDC contract — bridged `USDC.e` transfers
+return `verdict: "rejected"` without `evidence`, and checking `evidence.token` on a hosted
+`settled` response provides client defense-in-depth), `evidence.finalizedHeight` and
+`evidence.providers`. Non-200 or an unexpected envelope means "check not completed" — preserve the
+unknown state, do not repay. `pending` / `unavailable` / `contradictory` are observed verdicts,
+not failed payments.
 
 ### 3. Seller middleware across multiple chains
 
@@ -148,8 +150,11 @@ lower observer's finalized hash — mismatched anchor hashes return `contradicto
 returns `unavailable`. The transfer itself must be at or below the `finalized` block; mined-but-not-finalized
 is `pending` (about 13 minutes on Base).
 
-**`fundsMoved: false`.** Every check is read-only: the verification call moves no caller funds,
-holds no keys and stores nothing. It is not a payment and not an authorization to spend.
+**`fundsMoved: false`.** On the HTTP response envelope (`POST /v1/x402/verify`; local
+`verifySettlement()` emits `readOnly: true, stored: false`), `fundsMoved: false` describes **the
+verification call itself** — read-only, no caller funds moved, no keys held, nothing stored. It
+does **not** mean no on-chain transfer occurred (which is reported by `verdict: "settled"` and
+`evidence`). It is not a payment and not an authorization to spend.
 
 **Unknown is not failure.** `unknown` / `pending` / `unavailable` / `contradictory` are not
 payment failures — never auto-retry or re-submit settlement on these verdicts. Preserve the

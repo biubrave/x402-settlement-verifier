@@ -100,7 +100,7 @@ test("settleScenario: every one of the six networks settles on its Circle-native
   }
 });
 
-test("bridgedScenario: bridged USDC.e is rejected with observed evidence and no settled binding", async () => {
+test("bridgedScenario: bridged USDC.e is rejected without settled evidence or binding", async () => {
   for (const network of Object.keys(BRIDGED_USDC_E)) {
     const result = await bridgedScenario(network);
     assert.equal(result.verdict, "rejected", network);
